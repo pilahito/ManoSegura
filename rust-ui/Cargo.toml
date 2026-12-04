@@ -1,0 +1,9 @@
+[package]
+name = "manosegura-ui"
+version = "0.1.0"
+edition = "2021"
+description = "Interfaz de escritorio de ManoSegura (prototipo visual)"
+license = "LicenseRef-ManoSegura-SAL-1.0"
+
+[dependencies]
+eframe = "0.29"
