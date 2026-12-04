@@ -7,3 +7,6 @@ license = "LicenseRef-ManoSegura-SAL-1.0"
 
 [dependencies]
 eframe = "0.29"
+base64 = "0.22"
+rfd = "0.15"
+serde_json = "1.0"

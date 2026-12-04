@@ -1,33 +1,26 @@
 # ManoSegura: prototipo de interfaz Rust
 
-Esta carpeta contiene una primera propuesta de interfaz de escritorio en Rust para ManoSegura. Muestra una mano distinta según el tipo de acción (señalar, clic, escritura o desplazamiento) y hace explícito el estado de privacidad.
+Esta carpeta contiene una primera propuesta de interfaz de escritorio en Rust para ManoSegura. Muestra una mano distinta según el tipo de acción (señalar, clic, escritura o desplazamiento) y hace visible el estado de privacidad.
 
-## Ejecutar
+## Interfaz
 
 Requiere Rust estable y las dependencias nativas de `eframe` de la plataforma:
 
 ```powershell
 cd rust-ui
-cargo run
+cargo run --bin manosegura-ui
 ```
 
-## Alcance actual
+## Herramienta MCP para asistentes
 
-Este prototipo **solo dibuja la interfaz**: no captura pantalla, no transmite imágenes, no mueve el ratón, no escribe teclas y no está conectado todavía a `ManoSegura.ps1`. Los botones y controles visuales no ejecutan acciones del sistema.
+El binario `manosegura-mcp` permite que clientes de IA compatibles con Model Context Protocol soliciten una captura puntual de la ventana objetivo. En cada solicitud aparece una confirmación nativa en pantalla; la persona puede cancelarla. Consulta [la guía MCP](../integrations/mcp/README.md) para compilar y configurar clientes compatibles.
 
-La integración debe ser incremental y preservar las protecciones existentes: consentimiento por acción, una ventana/monitor objetivo, rechazo de campos de contraseña, modo simulación y tecla de pánico. Para que un asistente vea una captura, la app deberá mostrar qué se capturará, pedir permiso y dejar claro si la imagen se guarda o se comparte; nunca debe haber streaming oculto o automático.
+La interfaz egui es todavía un prototipo separado del servidor MCP. MCP no es compatible con todos los clientes/modelos de forma automática, y el modelo también debe admitir imágenes.
 
-## Dirección visual
+## Alcance y seguridad
 
-- Panel oscuro, navegación clara y estado de protección siempre visible.
-- Vista previa con un gesto de mano asociado al tipo de acción, sin sustituir el cursor global.
-- Estado visible de pantalla compartida/captura y acceso destacado a pánico.
-- En producción, sustituir los glifos emoji por ilustraciones propias en SVG para conseguir un estilo coherente en Windows y evitar reutilizar la imagen de referencia con marca de agua.
-
-## Próxima integración
-
-1. Añadir selección explícita de ventana y monitor.
-2. Implementar captura puntual con previsualización, confirmación y opción para no guardar.
-3. Conectar las acciones existentes mediante una API local tipada; conservar validaciones del lado del motor, no solo en la interfaz.
-4. Mostrar un indicador visual de mano únicamente durante una acción aprobada, con cancelación inmediata por pánico.
-5. Añadir pruebas Windows para DPI, monitores múltiples, consentimiento, bloqueo y modo simulación.
+- La interfaz egui solo dibuja la propuesta visual; todavía no está conectada al motor.
+- El servidor MCP ofrece únicamente una herramienta de captura puntual con confirmación visible por solicitud. No captura en segundo plano ni expone acciones de ratón/teclado.
+- La imagen se devuelve al cliente IA configurado, que puede procesarla localmente o enviarla a un proveedor remoto. Acepta solo si confías en ese cliente.
+- El script PowerShell puede actualizar `shots/latest.png` al capturar; ten en cuenta esa copia local.
+- El consentimiento explícito, el ámbito limitado y la tecla de pánico siguen siendo requisitos para cualquier integración posterior.
