@@ -1,4 +1,4 @@
-//! ManoSegura 3.0 — todo en Rust.
+//! ManoSegura 3.1 — todo en Rust.
 //!
 //! Mano remota segura para asistentes de IA: una ventana, un monitor, tu
 //! permiso, pocos tokens. Dos ratones en pantalla: el tuyo intacto y el de
@@ -8,6 +8,7 @@
 //! sistema operativo (UAC / polkit / sudo), ManoSegura nunca la ve.
 
 mod estado;
+mod idiomas;
 mod interfaz;
 mod logica;
 mod mano;
@@ -20,7 +21,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const VERSION: &str = "3.0.0";
+const VERSION: &str = "3.1.0";
 
 struct Opciones {
     dry_run: bool,
@@ -731,7 +732,9 @@ Comandos: panel | overlay | monitors | monitor <n|nombre|ventana> | list-windows
   console \"<comando>\" | check-console \"<comando>\" | console-list | batch <pasos.json> [--compact]\n\
   open <app> (solo control total) | pause | resume | panic | enable | total on|off | admin on|off\n\
   mano on|off|ojos-on|ojos-off|status | status | token-new | vistas [carpeta] | version\n\
-Opciones: --dry-run (simula), --compact (JSON de una línea), --token X.\n\
+Opciones: --dry-run (simula), --compact (JSON de una línea), --token X.
+Panel en Español / English / 简体中文 / 日本語: selector en la cabecera,
+guardado en config.json como Idioma: es-ES | en | zh-CN | ja.\n\
 Salidas: 0 ok, 2 rechazado por seguridad, 3 cancelado por el dueño."
     )
 }
@@ -747,9 +750,10 @@ impl eframe::App for AppPanel {
 }
 
 fn abrir_panel() {
+    let idioma = Config::cargar(dir_estado().join("config.json")).idioma();
     let opciones = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("ManoSegura — panel del dueño")
+            .with_title(idiomas::texto(idioma, "titulo_panel"))
             .with_inner_size([1180.0, 820.0])
             .with_min_inner_size([880.0, 620.0]),
         ..Default::default()
@@ -801,9 +805,10 @@ impl eframe::App for AppOverlay {
 fn abrir_overlay() {
     // Ventana transparente, siempre encima y que deja pasar los clics:
     // la mano es el ratón de la IA y nunca interfiere con el tuyo.
+    let idioma = Config::cargar(dir_estado().join("config.json")).idioma();
     let opciones = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("ManoSegura — mano de la IA")
+            .with_title(idiomas::texto(idioma, "titulo_overlay"))
             .with_transparent(true)
             .with_decorations(false)
             .with_always_on_top()
@@ -830,14 +835,29 @@ fn generar_vistas(carpeta: &str) -> Result<String, Fallo> {
     let mut raster = vistas::Rasterizador::default();
     let base = PathBuf::from(carpeta);
     let mut panel = interfaz::Panel::nuevo();
+    let idioma = panel.idioma;
     raster
         .guardar_vista(&ctx, &base.join("panel-manosegura.jpg"), |c| panel.dibujar(c))
         .map_err(rechazado)?;
+    // El mismo panel en chino simplificado y japonés, para verificar que
+    // «简体中文» y «日本語» se renderizan con la fuente CJK del sistema
+    // (sin tocar la config del dueño: `con_idioma` solo fuerza la vista).
+    for (idioma_vista, fichero) in [
+        (idiomas::Idioma::Zh, "panel-manosegura-zh.jpg"),
+        (idiomas::Idioma::Ja, "panel-manosegura-ja.jpg"),
+    ] {
+        vistas::guardar_vista_panel_idioma(&mut raster, &ctx, &base.join(fichero), idioma_vista)
+            .map_err(rechazado)?;
+    }
     raster
-        .guardar_vista(&ctx, &base.join("mano-gestos.jpg"), |c| interfaz::dibujar_escena_gestos(c))
+        .guardar_vista(&ctx, &base.join("mano-gestos.jpg"), |c| {
+            interfaz::dibujar_escena_gestos(c, idioma)
+        })
         .map_err(rechazado)?;
     raster
-        .guardar_vista(&ctx, &base.join("portada-readme.jpg"), |c| interfaz::dibujar_portada(c))
+        .guardar_vista(&ctx, &base.join("portada-readme.jpg"), |c| {
+            interfaz::dibujar_portada(c, idioma)
+        })
         .map_err(rechazado)?;
-    Ok(json!({"ok": true, "cmd": "vistas", "carpeta": carpeta, "ficheros": ["panel-manosegura.jpg", "mano-gestos.jpg", "portada-readme.jpg"]}).to_string())
+    Ok(json!({"ok": true, "cmd": "vistas", "carpeta": carpeta, "ficheros": ["panel-manosegura.jpg", "panel-manosegura-zh.jpg", "panel-manosegura-ja.jpg", "mano-gestos.jpg", "portada-readme.jpg"]}).to_string())
 }

@@ -2,6 +2,11 @@
 //! sobre un contexto sin pantalla y se rasterizan los triángulos a JPG.
 //! Lo que se ve es el panel real con el estado real de este equipo; sin
 //! escritorio dirá «Sin lectura», no se simula hardware.
+//!
+//! El panel se puede generar en cualquier idioma con
+//! [`guardar_vista_panel_idioma`] (p. ej. zh-CN y ja para verificar que
+//! «简体中文» y «日本語» se renderizan con la fuente CJK del sistema);
+//! forzar el idioma de la vista no toca la config del dueño.
 
 use eframe::egui::{
     self,
@@ -10,6 +15,9 @@ use eframe::egui::{
 };
 use std::collections::HashMap;
 use std::path::Path;
+
+use crate::idiomas::Idioma;
+use crate::interfaz::Panel;
 
 pub const ANCHO: u32 = 1440;
 pub const ALTO: u32 = 960;
@@ -160,4 +168,18 @@ impl Rasterizador {
             .save_with_format(ruta, image::ImageFormat::Jpeg)
             .map_err(|e| format!("No se pudo guardar la vista: {e}"))
     }
+}
+
+/// Genera la vista JPG del panel forzado a `idioma` (Español, English,
+/// 简体中文 o 日本語), con el estado real de este equipo y sin tocar la
+/// config guardada. Es el mecanismo para verificar el renderizado CJK:
+/// `guardar_vista_panel_idioma(.., Idioma::Zh)` y `.. Idioma::Ja`.
+pub fn guardar_vista_panel_idioma(
+    raster: &mut Rasterizador,
+    ctx: &egui::Context,
+    ruta: &Path,
+    idioma: Idioma,
+) -> Result<(), String> {
+    let mut panel = Panel::nuevo().con_idioma(idioma);
+    raster.guardar_vista(ctx, ruta, |c| panel.dibujar(c))
 }

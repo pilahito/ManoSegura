@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::idiomas::Idioma;
 use crate::logica::{modo_activo, Nivel, Rect};
 
 // ---------------------------------------------------------------------------
@@ -54,6 +55,18 @@ pub struct Config {
     pub consola_timeout_sec: u32,
     /// Trozos de título de ventana prohibidos extra (además de las reglas duras).
     pub extra_blocked_titles: Vec<String>,
+    /// Idioma del panel: "es-ES" (predeterminado), "en", "zh-CN" o "ja".
+    /// `None` si la config no lo trae (config antigua): entonces manda la
+    /// migración de `idioma_en` y, si tampoco está, español. Por eso el
+    /// defecto es `None` y no "es-ES": un defecto con valor taparía el
+    /// `idioma_en: true` de una config anterior.
+    #[serde(default, alias = "idioma", skip_serializing_if = "Option::is_none")]
+    pub idioma: Option<String>,
+    /// Campo antiguo (bool) de configs previas a los 4 idiomas:
+    /// `true` = inglés, `false` = español. Solo se lee como migración;
+    /// al guardar se escribe `Idioma` y este campo desaparece.
+    #[serde(default, alias = "idioma_en", skip_serializing)]
+    pub idioma_en: Option<bool>,
     /// Mostrar el indicador de "CONTROL ACTIVO" en pantalla.
     pub indicador_visible: bool,
     /// Mostrar la mano guante de la IA.
@@ -102,6 +115,8 @@ impl Default for Config {
             consola_permitidos_admin: Vec::new(),
             consola_timeout_sec: 60,
             extra_blocked_titles: Vec::new(),
+            idioma: None,
+            idioma_en: None,
             indicador_visible: true,
             mano_guante: true,
             mano_opacidad: 0.92,
@@ -137,6 +152,47 @@ impl Config {
     /// válido, se cae a `Ver` (lo más restrictivo), nunca a lo más permisivo.
     pub fn nivel_maximo(&self) -> Nivel {
         Nivel::desde(&self.nivel_maximo).unwrap_or(Nivel::Ver)
+    }
+
+    /// Idioma del panel según la config: manda el campo nuevo `Idioma`;
+    /// si falta o no se reconoce, se respeta el antiguo `idioma_en`
+    /// (migración); si tampoco está, español de España.
+    pub fn idioma(&self) -> Idioma {
+        self.idioma
+            .as_deref()
+            .and_then(Idioma::desde_codigo)
+            .or_else(|| self.idioma_en.map(Idioma::desde_idioma_en))
+            .unwrap_or_default()
+    }
+
+    /// Fija el idioma en el campo nuevo y retira el antiguo, para que al
+    /// guardar la config quede ya migrada.
+    pub fn fijar_idioma(&mut self, idioma: Idioma) {
+        self.idioma = Some(idioma.codigo().to_string());
+        self.idioma_en = None;
+    }
+
+    /// Guarda la config en `ruta` (JSON bonito, crea el directorio si
+    /// falta), con la misma escritura a temporal + renombrado que el
+    /// estado. Lo usa el selector de idioma del panel: cambiar de idioma
+    /// se aplica al instante y queda guardado sin tocar el resto de
+    /// campos del dueño.
+    pub fn guardar(&self, ruta: impl AsRef<Path>) -> io::Result<()> {
+        let ruta = ruta.as_ref();
+        if let Some(padre) = ruta.parent() {
+            if !padre.as_os_str().is_empty() {
+                fs::create_dir_all(padre)?;
+            }
+        }
+        let texto = serde_json::to_string_pretty(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let temporal = ruta.with_extension("json.tmp");
+        fs::write(&temporal, &texto)?;
+        if fs::rename(&temporal, ruta).is_err() {
+            let _ = fs::remove_file(&temporal);
+            fs::write(ruta, &texto)?;
+        }
+        Ok(())
     }
 }
 
@@ -449,9 +505,12 @@ mod tests {
     #[test]
     fn config_serde_pascal_case_exacto() {
         // El JSON del ejemplo 2.4 parsea entero y vuelve a salir igual.
-        let ejemplo = r#"{"AdminMinutos": 15, "CapturaAnchoEco": 960, "CapturaAnchoMini": 480, "CapturaCalidadJpeg": 65, "CapturaSinCambios": true, "ConfirmTimeoutSec": 20, "ConsolaCarpeta": "", "ConsolaPermitidos": [], "ConsolaPermitidosAdmin": [], "ConsolaTimeoutSec": 60, "ExtraBlockedTitles": [], "IndicadorVisible": true, "ManoGuante": true, "ManoOpacidad": 0.92, "ManoTamano": 72, "NivelMaximo": "consola", "OcultarZonas": [], "OjosIA": true, "RequerirToken": false, "RestaurarRaton": true, "SesionMinutos": 30, "ShotsDir": "", "SoloLectura": false, "TargetMonitor": "primary", "TotalMinutos": 30, "TrustMaxMinutes": 60}"#;
+        let ejemplo = r#"{"AdminMinutos": 15, "CapturaAnchoEco": 960, "CapturaAnchoMini": 480, "CapturaCalidadJpeg": 65, "CapturaSinCambios": true, "ConfirmTimeoutSec": 20, "ConsolaCarpeta": "", "ConsolaPermitidos": [], "ConsolaPermitidosAdmin": [], "ConsolaTimeoutSec": 60, "ExtraBlockedTitles": [], "Idioma": "es-ES", "IndicadorVisible": true, "ManoGuante": true, "ManoOpacidad": 0.92, "ManoTamano": 72, "NivelMaximo": "consola", "OcultarZonas": [], "OjosIA": true, "RequerirToken": false, "RestaurarRaton": true, "SesionMinutos": 30, "ShotsDir": "", "SoloLectura": false, "TargetMonitor": "primary", "TotalMinutos": 30, "TrustMaxMinutes": 60}"#;
         let c: Config = serde_json::from_str(ejemplo).unwrap();
-        assert_eq!(c, Config::default());
+        let mut esperado_config = Config::default();
+        esperado_config.fijar_idioma(Idioma::Es);
+        assert_eq!(c, esperado_config);
+        assert_eq!(c.idioma(), Idioma::Es);
         let salida = serde_json::to_value(&c).unwrap();
         let esperado: serde_json::Value = serde_json::from_str(ejemplo).unwrap();
         assert_eq!(salida, esperado);
@@ -508,6 +567,59 @@ mod tests {
         assert_eq!(c.nivel_maximo(), Nivel::Ver);
         c.nivel_maximo = String::new();
         assert_eq!(c.nivel_maximo(), Nivel::Ver);
+    }
+
+    #[test]
+    fn config_idioma_nuevo_y_migracion_idioma_en() {
+        // Sin campo: español de España.
+        assert_eq!(Config::default().idioma(), Idioma::Es);
+        // Campo nuevo con los cuatro códigos.
+        for (json, idioma) in [
+            (r#"{"Idioma": "es-ES"}"#, Idioma::Es),
+            (r#"{"Idioma": "en"}"#, Idioma::En),
+            (r#"{"Idioma": "zh-CN"}"#, Idioma::Zh),
+            (r#"{"Idioma": "ja"}"#, Idioma::Ja),
+            (r#"{"idioma": "zh-cn"}"#, Idioma::Zh),
+        ] {
+            let c: Config = serde_json::from_str(json).unwrap();
+            assert_eq!(c.idioma(), idioma, "{json}");
+        }
+        // Migración: config antigua con idioma_en (snake o PascalCase).
+        let c: Config = serde_json::from_str(r#"{"idioma_en": true}"#).unwrap();
+        assert_eq!(c.idioma(), Idioma::En);
+        let c: Config = serde_json::from_str(r#"{"IdiomaEn": true}"#).unwrap();
+        assert_eq!(c.idioma(), Idioma::En);
+        let c: Config = serde_json::from_str(r#"{"idioma_en": false}"#).unwrap();
+        assert_eq!(c.idioma(), Idioma::Es);
+        // El campo nuevo manda sobre el antiguo.
+        let c: Config =
+            serde_json::from_str(r#"{"Idioma": "ja", "idioma_en": true}"#).unwrap();
+        assert_eq!(c.idioma(), Idioma::Ja);
+        // Código no reconocido: se cae a la migración y luego a español.
+        let c: Config =
+            serde_json::from_str(r#"{"Idioma": "fr", "idioma_en": true}"#).unwrap();
+        assert_eq!(c.idioma(), Idioma::En);
+        let c: Config = serde_json::from_str(r#"{"Idioma": "fr"}"#).unwrap();
+        assert_eq!(c.idioma(), Idioma::Es);
+    }
+
+    #[test]
+    fn config_guardar_idioma_migra_y_conserva_el_resto() {
+        let dir = dir_temporal();
+        let ruta = dir.join("config.json");
+        fs::write(&ruta, r#"{"idioma_en": true, "AdminMinutos": 7}"#).unwrap();
+        let mut c = Config::cargar(&ruta);
+        assert_eq!(c.idioma(), Idioma::En);
+        c.fijar_idioma(Idioma::Zh);
+        c.guardar(&ruta).unwrap();
+        let texto = fs::read_to_string(&ruta).unwrap();
+        assert!(texto.contains("\"Idioma\": \"zh-CN\""), "{texto}");
+        assert!(!texto.contains("idioma_en"), "el campo antiguo desaparece: {texto}");
+        assert!(!texto.contains("IdiomaEn"), "{texto}");
+        let recargada = Config::cargar(&ruta);
+        assert_eq!(recargada.idioma(), Idioma::Zh);
+        assert_eq!(recargada.admin_minutos, 7, "el resto de la config se conserva");
+        limpiar(&dir);
     }
 
     // --- Estado ---

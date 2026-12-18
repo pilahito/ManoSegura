@@ -2,7 +2,9 @@
 //! tema oscuro pulido, acento verde ManoSegura, tarjetas redondeadas con
 //! sombra, iconos vectoriales dibujados en código y estados semánticos
 //! (verde activa, ámbar pausa/control total, rojo pánico, violeta
-//! administrador). Todo el texto va en español o inglés según `idioma_en`.
+//! administrador). Todo el texto sale de las tablas de `idiomas.rs` en
+//! español (es-ES), inglés, chino simplificado (zh-CN) o japonés (ja),
+//! según el selector del panel, guardado en config y aplicado al instante.
 //!
 //! El panel lee el estado de disco (con recarga periódica) y las acciones del
 //! dueño guardan el estado y quedan auditadas, igual que los comandos.
@@ -15,8 +17,12 @@ use eframe::egui::{
 };
 
 use crate::estado::{ahora_unix, auditar, dir_estado, leer_auditoria, Config, Estado};
+use crate::idiomas::{
+    aviso_fuente_cjk, descripcion_gesto, hay_fuente_cjk, instalar_fuente_cjk, nombre_gesto,
+    texto as t, traducir_dato_conocido, Idioma,
+};
 use crate::logica::{estado_visual, icono_accion, Gesto, MonitorInfo, Nivel};
-use crate::mano::{descripcion_gesto, dibujar_mano, nombre_gesto};
+use crate::mano::dibujar_mano;
 use crate::plataforma;
 
 // ---------------------------------------------------------------------------
@@ -38,15 +44,6 @@ const VIOLETA: Color32 = Color32::from_rgb(0xB4, 0x8C, 0xFF);
 const GRIS: Color32 = Color32::from_rgb(0x7A, 0x87, 0x94);
 const OSCURO: Color32 = Color32::from_rgb(0x0A, 0x14, 0x10);
 
-/// Texto según idioma: español por defecto, inglés si `en`.
-fn t(en: bool, es: &'static str, en_texto: &'static str) -> &'static str {
-    if en {
-        en_texto
-    } else {
-        es
-    }
-}
-
 /// Color con alfa relativo (0.0–1.0).
 fn alfa(color: Color32, factor: f32) -> Color32 {
     let [r, g, b, a] = color.to_array();
@@ -64,9 +61,9 @@ fn color_semantico(nombre: &str) -> Color32 {
     }
 }
 
-/// Bytes en formato legible (KB/MB/GB con coma decimal en español).
-fn formato_bytes(bytes: u64, en: bool) -> String {
-    let separador = if en { "." } else { "," };
+/// Bytes en formato legible (KB/MB/GB; coma decimal solo en español).
+fn formato_bytes(bytes: u64, idioma: Idioma) -> String {
+    let separador = if idioma == Idioma::Es { "," } else { "." };
     let valor = bytes as f64;
     if bytes < 1024 {
         format!("{bytes} B")
@@ -91,13 +88,25 @@ fn formato_cuenta(segundos: f64) -> String {
 }
 
 /// Nombre del nivel de permiso en el idioma del panel.
-fn nivel_texto(nivel: Nivel, en: bool) -> &'static str {
-    match (nivel, en) {
-        (Nivel::Ver, false) => "Ver",
-        (Nivel::Ver, true) => "View",
-        (Nivel::Control, _) => "Control",
-        (Nivel::Consola, false) => "Consola",
-        (Nivel::Consola, true) => "Console",
+fn nivel_texto(nivel: Nivel, idioma: Idioma) -> &'static str {
+    t(
+        idioma,
+        match nivel {
+            Nivel::Ver => "nivel_ver",
+            Nivel::Control => "nivel_control",
+            Nivel::Consola => "nivel_consola",
+        },
+    )
+}
+
+/// Clave de la pastilla de estado según la situación («activa», «pausa»…).
+fn estado_clave(situacion: &str) -> &'static str {
+    match situacion {
+        "activa" => "estado_activa",
+        "pausa" => "estado_pausa",
+        "espera" => "estado_espera",
+        "desactivada" => "estado_desactivada",
+        _ => "estado_inactiva",
     }
 }
 
@@ -115,32 +124,26 @@ fn campo_texto(valor: &serde_json::Value, claves: &[&str]) -> String {
 }
 
 /// Cuándo ocurrió una línea de auditoría. La auditoría guarda la hora Unix
-/// numérica: se muestra como tiempo relativo («hace 5 min»), sin depender
+/// numérica: se muestra como tiempo relativo en el idioma del panel («hace 5 min»), sin depender
 /// de la zona horaria. Si viniera como texto, se extrae «HH:MM:SS».
-fn campo_hora(valor: &serde_json::Value, en: bool) -> String {
+fn campo_hora(valor: &serde_json::Value, idioma: Idioma) -> String {
     for clave in ["hora", "tiempo", "fecha", "ts", "timestamp"] {
         match valor.get(clave) {
             Some(serde_json::Value::Number(n)) => {
                 if let Some(ts) = n.as_f64() {
                     let hace = (ahora_unix() - ts).max(0.0);
-                    return if hace < 50.0 {
-                        t(en, "ahora", "now").to_string()
+                    // Plantillas por idioma: el orden («hace 5 min» /
+                    // «5 min ago» / «5 分钟前» / «5 分前») lo manda la tabla.
+                    let (clave, cantidad) = if hace < 50.0 {
+                        return t(idioma, "ahora").to_string();
                     } else if hace < 3600.0 {
-                        format!("{} {:.0} min", t(en, "hace", ""), (hace / 60.0).round())
-                            .trim()
-                            .to_string()
-                            + if en { " ago" } else { "" }
+                        ("hace_min", (hace / 60.0).round())
                     } else if hace < 86400.0 {
-                        format!("{} {:.0} h", t(en, "hace", ""), (hace / 3600.0).round())
-                            .trim()
-                            .to_string()
-                            + if en { " ago" } else { "" }
+                        ("hace_horas", (hace / 3600.0).round())
                     } else {
-                        format!("{} {:.0} d", t(en, "hace", ""), (hace / 86400.0).round())
-                            .trim()
-                            .to_string()
-                            + if en { " ago" } else { "" }
+                        ("hace_dias", (hace / 86400.0).round())
                     };
+                    return t(idioma, clave).replace("{n}", &format!("{cantidad:.0}"));
                 }
             }
             Some(serde_json::Value::String(cruda)) if !cruda.is_empty() => {
@@ -181,6 +184,11 @@ pub fn aplicar_tema(ctx: &egui::Context) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(id, true));
+
+    // Fuente CJK del sistema (si la hay): el selector muestra «简体中文» y
+    // «日本語» en cualquier idioma, así que se carga siempre. El panel
+    // vuelve a pedirla con su idioma para la cara preferida (SC/JP).
+    instalar_fuente_cjk(ctx, Idioma::Es);
 
     let mut visuales = egui::Visuals::dark();
     visuales.override_text_color = Some(TEXTO);
@@ -585,7 +593,7 @@ enum Accion {
     Monitor(usize),
     Mano(bool),
     Ojos(bool),
-    Idioma(bool),
+    Idioma(Idioma),
     Confirmar,
     CancelarConfirmacion,
 }
@@ -598,7 +606,13 @@ pub struct Panel {
     pub registro: Vec<serde_json::Value>,
     /// Clave de la acción esperando confirmación («panico», «total»…).
     pub confirmar: Option<String>,
-    pub idioma_en: bool,
+    /// Idioma actual del panel (de config al abrir; el selector lo cambia
+    /// al instante y lo guarda en config). La recarga periódica lo
+    /// conserva, así las vistas pueden forzar zh/ja sin tocar la config.
+    pub idioma: Idioma,
+    /// ¿Hay fuente CJK del sistema? Si no, el panel avisa con el paquete
+    /// a instalar; el selector se vería como cuadros.
+    pub fuente_cjk_ok: bool,
     /// Posición animada de la mano dentro de la vista previa del panel.
     pub mano_pos: Pos2,
     pub gesto_actual: Gesto,
@@ -611,20 +625,33 @@ impl Panel {
         let dir = dir_estado();
         let estado = Estado::cargar(&dir);
         let gesto_actual = Gesto::desde(&estado.gesto).unwrap_or(Gesto::Abierta);
+        let config = Config::cargar(&dir.join("config.json"));
         Panel {
-            config: Config::cargar(&dir.join("config.json")),
+            idioma: config.idioma(),
+            fuente_cjk_ok: hay_fuente_cjk(),
+            config,
             monitores: plataforma::monitores().unwrap_or_default(),
             registro: leer_auditoria(&dir, 40),
             estado,
             confirmar: None,
-            idioma_en: false,
             mano_pos: Pos2::ZERO,
             gesto_actual,
         }
     }
 
+    /// El mismo panel forzado a un idioma, sin tocar la config guardada.
+    /// Es el mecanismo de las vistas JPG en zh/ja (y de cualquier prueba):
+    /// la recarga periódica conserva el idioma, así que no se pierde al
+    /// dibujar.
+    pub fn con_idioma(mut self, idioma: Idioma) -> Panel {
+        self.idioma = idioma;
+        self
+    }
+
     /// Recarga estado, configuración, monitores y registro desde disco.
-    /// Conserva idioma, confirmación pendiente y posición de la mano.
+    /// Conserva el idioma del panel (el selector ya lo guarda en config al
+    /// cambiarlo; conservarlo aquí permite forzar zh/ja en las vistas sin
+    /// tocar la config del dueño), la confirmación pendiente y la mano.
     pub fn recargar(&mut self) {
         let dir = dir_estado();
         self.estado = Estado::cargar(&dir);
@@ -664,7 +691,14 @@ impl Panel {
     fn aplicar_accion(&mut self, accion: Accion) {
         let ahora = ahora_unix();
         match accion {
-            Accion::Idioma(en) => self.idioma_en = en,
+            Accion::Idioma(idioma) => {
+                // Aplicado sin reiniciar y guardado en config (campo nuevo
+                // `Idioma`; el antiguo `idioma_en` queda migrado). Si el
+                // guardado fallara, el idioma vale para esta sesión.
+                self.idioma = idioma;
+                self.config.fijar_idioma(idioma);
+                let _ = self.config.guardar(dir_estado().join("config.json"));
+            }
             Accion::Pausa => {
                 self.estado.pausada = !self.estado.pausada;
                 if self.estado.pausada {
@@ -772,6 +806,18 @@ impl Panel {
     /// Dibuja todo el panel y aplica las acciones del dueño.
     pub fn dibujar(&mut self, ctx: &egui::Context) {
         aplicar_tema(ctx);
+        // Cara CJK preferida para el idioma actual (SC en chino, JP en
+        // japonés); idempotente si no cambió el idioma.
+        self.fuente_cjk_ok = instalar_fuente_cjk(ctx, self.idioma);
+        // Título de ventana en el idioma del panel, también al cambiarlo.
+        let id_titulo = Id::new("manosegura_titulo_idioma");
+        let titulo_previo = ctx.data_mut(|d| d.get_temp::<Idioma>(id_titulo));
+        if titulo_previo != Some(self.idioma) {
+            ctx.data_mut(|d| d.insert_temp(id_titulo, self.idioma));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                t(self.idioma, "titulo_panel").to_string(),
+            ));
+        }
 
         // Recarga periódica (la IA escribe el estado desde los comandos),
         // sin quemar CPU: como mucho cada 0,8 s.
@@ -798,6 +844,10 @@ impl Panel {
                             .inner_margin(Margin::symmetric(30.0, 26.0))
                             .show(ui, |ui| {
                                 self.cabecera(ui, &mut accion, tiempo);
+                                if !self.fuente_cjk_ok {
+                                    ui.add_space(14.0);
+                                    self.aviso_sin_fuente_cjk(ui);
+                                }
                                 ui.add_space(14.0);
                                 self.fila_chips(ui);
                                 ui.add_space(16.0);
@@ -811,11 +861,7 @@ impl Panel {
                                 ui.add_space(14.0);
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new(t(
-                                            self.idioma_en,
-                                            "Todo ocurre en tu PC: sin nube, sin cuentas. La contraseña, si hace falta, la escribes tú en el aviso del sistema.",
-                                            "Everything stays on your PC: no cloud, no accounts. If a password is needed, you type it in the system prompt.",
-                                        ))
+                                        RichText::new(t(self.idioma, "pie_local"))
                                         .size(12.0)
                                         .color(TENUE),
                                     );
@@ -857,7 +903,7 @@ impl Panel {
     /// Cabecera: marca con mini mano, lema, selector de idioma y pastilla
     /// de estado semántica.
     fn cabecera(&self, ui: &mut egui::Ui, accion: &mut Option<Accion>, tiempo: f64) {
-        let en = self.idioma_en;
+        let idioma = self.idioma;
         ui.horizontal(|ui| {
             // Logo: mini mano sobre placa redondeada con resplandor.
             let (placa, _) = ui.allocate_exact_size(Vec2::new(72.0, 72.0), Sense::hover());
@@ -889,11 +935,7 @@ impl Panel {
                     ui.label(RichText::new("Segura").size(33.0).strong().color(ACENTO));
                 });
                 ui.label(
-                    RichText::new(t(
-                        en,
-                        "Una ventana. Un monitor. Tu permiso. Pocos tokens.",
-                        "One window. One monitor. Your permission. Few tokens.",
-                    ))
+                    RichText::new(t(idioma, "lema"))
                     .size(13.5)
                     .color(SUAVE),
                 );
@@ -917,7 +959,7 @@ impl Panel {
                                     .color(OSCURO),
                             );
                             ui.label(
-                                RichText::new(if en { visual.texto_en } else { visual.texto })
+                                RichText::new(t(idioma, estado_clave(&situacion)))
                                     .size(13.5)
                                     .strong()
                                     .color(OSCURO),
@@ -925,9 +967,9 @@ impl Panel {
                         });
                     });
                 ui.add_space(12.0);
-                // Selector ES / EN segmentado.
-                if let Some(nuevo_en) = selector_idioma(ui, en) {
-                    *accion = Some(Accion::Idioma(nuevo_en));
+                // Selector de idioma: Español / English / 简体中文 / 日本語.
+                if let Some(nuevo) = selector_idioma(ui, idioma) {
+                    *accion = Some(Accion::Idioma(nuevo));
                 }
             });
         });
@@ -935,7 +977,7 @@ impl Panel {
 
     /// Fila de chips: ámbito, administrador y sesión de un vistazo.
     fn fila_chips(&self, ui: &mut egui::Ui) {
-        let en = self.idioma_en;
+        let idioma = self.idioma;
         let ahora = ahora_unix();
         ui.horizontal_wrapped(|ui| {
             if self.estado.total_activo(ahora) {
@@ -943,7 +985,7 @@ impl Panel {
                     ui,
                     &format!(
                         "{} · {}",
-                        t(en, "CONTROL TOTAL", "FULL CONTROL"),
+                        t(idioma, "chip_control_total"),
                         formato_cuenta(self.estado.total_hasta - ahora)
                     ),
                     AMBAR,
@@ -951,7 +993,7 @@ impl Panel {
             } else {
                 chip(
                     ui,
-                    t(en, "Confinado a una ventana y un monitor", "Confined to one window and monitor"),
+                    t(idioma, "chip_confinado"),
                     ACENTO,
                 );
             }
@@ -960,43 +1002,64 @@ impl Panel {
                     ui,
                     &format!(
                         "{} · {}",
-                        t(en, "ADMINISTRADOR", "ADMINISTRATOR"),
+                        t(idioma, "chip_administrador"),
                         formato_cuenta(self.estado.admin_hasta - ahora)
                     ),
                     VIOLETA,
                 );
             } else {
-                chip(ui, t(en, "Sin privilegios de administrador", "No administrator privileges"), GRIS);
+                chip(ui, t(idioma, "chip_sin_admin"), GRIS);
             }
             if self.estado.sesion_hasta > ahora {
                 let nivel = self
                     .estado
                     .nivel_sesion
-                    .map(|n| nivel_texto(n, en))
+                    .map(|n| nivel_texto(n, idioma))
                     .unwrap_or("—");
                 chip(
                     ui,
                     &format!(
-                        "{} {} · {}",
-                        t(en, "Sesión", "Session"),
-                        nivel,
+                        "{} · {}",
+                        t(idioma, "sesion_titulo").replace("{nivel}", nivel),
                         formato_cuenta(self.estado.sesion_hasta - ahora)
                     ),
                     ACENTO,
                 );
             } else {
-                chip(ui, t(en, "Permiso por acción", "Permission per action"), GRIS);
+                chip(ui, t(idioma, "permiso_por_accion"), GRIS);
             }
             chip(
                 ui,
-                &format!(
-                    "{} {}",
-                    t(en, "Nivel máximo", "Maximum level"),
-                    nivel_texto(self.config.nivel_maximo(), en)
-                ),
+                &t(idioma, "nivel_maximo_linea")
+                    .replace("{nivel}", nivel_texto(self.config.nivel_maximo(), idioma)),
                 GRIS,
             );
         });
+    }
+
+    /// Aviso claro cuando falta la fuente CJK del sistema: sin ella el
+    /// selector y los idiomas chino/japonés se ven como cuadros. Dice el
+    /// paquete a instalar según el sistema (ver `idiomas::aviso_fuente_cjk`).
+    fn aviso_sin_fuente_cjk(&self, ui: &mut egui::Ui) {
+        let (titulo, cuerpo) = aviso_fuente_cjk(self.idioma);
+        Frame::none()
+            .fill(alfa(AMBAR, 0.10))
+            .stroke(Stroke::new(1.0_f32, alfa(AMBAR, 0.55)))
+            .rounding(Rounding::same(14.0))
+            .inner_margin(Margin::symmetric(16.0, 12.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (zona, _) =
+                        ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::hover());
+                    dibujar_icono(ui.painter(), zona.center(), 22.0, Icono::Panico, AMBAR);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(titulo).size(14.0).strong().color(AMBAR),
+                        );
+                        ui.label(RichText::new(cuerpo).size(12.5).color(TEXTO));
+                    });
+                });
+            });
     }
 
     /// Rejilla de seis tarjetas (3/2/1 columnas según el ancho).
@@ -1047,27 +1110,23 @@ impl Panel {
         mano_moviendose: &mut bool,
         tiempo: f64,
     ) {
-        let en = self.idioma_en;
+        let idioma = self.idioma;
         let ahora = ahora_unix();
         match indice {
             0 => {
                 // Monitor de trabajo con selector.
-                let titulo = t(en, "MONITOR DE TRABAJO", "WORK MONITOR");
+                let titulo = t(idioma, "monitor_titulo");
                 tarjeta(ui, ancho, alto, titulo, Icono::Monitor, ACENTO, None, |ui| {
                     if self.monitores.is_empty() {
                         ui.label(
-                            RichText::new(t(en, "Sin lectura", "No reading"))
+                            RichText::new(t(idioma, "sin_lectura"))
                                 .size(19.0)
                                 .strong()
                                 .color(AMBAR),
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(t(
-                                en,
-                                "La plataforma no ha devuelto monitores en este equipo.",
-                                "The platform returned no monitors on this computer.",
-                            ))
+                            RichText::new(t(idioma, "sin_monitores"))
                             .size(12.5)
                             .color(SUAVE),
                         );
@@ -1093,7 +1152,7 @@ impl Panel {
                             monitor.bounds.x,
                             monitor.bounds.y,
                             if monitor.primario {
-                                t(en, " · principal", " · primary")
+                                t(idioma, "principal_sufijo")
                             } else {
                                 ""
                             }
@@ -1120,11 +1179,7 @@ impl Panel {
                     }
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new(t(
-                            en,
-                            "El otro monitor queda libre para ti.",
-                            "Your other monitor stays free for you.",
-                        ))
+                        RichText::new(t(idioma, "otro_monitor_libre"))
                         .size(12.0)
                         .color(TENUE),
                     );
@@ -1132,21 +1187,17 @@ impl Panel {
             }
             1 => {
                 // Ventana autorizada.
-                let titulo = t(en, "VENTANA AUTORIZADA", "AUTHORIZED WINDOW");
+                let titulo = t(idioma, "ventana_titulo");
                 tarjeta(ui, ancho, alto, titulo, Icono::Ventana, ACENTO, None, |ui| {
                     if self.estado.ventana_titulo.is_empty() {
                         ui.label(
-                            RichText::new(t(en, "Sin ventana todavía", "No window yet"))
+                            RichText::new(t(idioma, "sin_ventana"))
                                 .size(18.0)
                                 .strong()
                                 .color(TEXTO),
                         );
                         ui.label(
-                            RichText::new(t(
-                                en,
-                                "La IA pedirá permiso antes de enfocarla.",
-                                "The AI will ask permission before focusing it.",
-                            ))
+                            RichText::new(t(idioma, "ia_pedira_permiso_ventana"))
                             .size(12.5)
                             .color(SUAVE),
                         );
@@ -1172,26 +1223,18 @@ impl Panel {
                         }
                     }
                     ui.add_space(8.0);
-                    mini_ventana(ui, en);
+                    mini_ventana(ui, idioma);
                     ui.add_space(6.0);
                     if self.estado.total_activo(ahora) {
                         ui.label(
-                            RichText::new(t(
-                                en,
-                                "Control total activo: puede actuar fuera de esta ventana.",
-                                "Full control is on: it may act outside this window.",
-                            ))
+                            RichText::new(t(idioma, "control_total_fuera"))
                             .size(12.0)
                             .strong()
                             .color(AMBAR),
                         );
                     } else {
                         ui.label(
-                            RichText::new(t(
-                                en,
-                                "Solo esta ventana recibe acciones.",
-                                "Only this window receives actions.",
-                            ))
+                            RichText::new(t(idioma, "solo_esta_ventana"))
                             .size(12.0)
                             .color(TENUE),
                         );
@@ -1200,17 +1243,17 @@ impl Panel {
             }
             2 => {
                 // Nivel y sesión con cuenta atrás.
-                let titulo = t(en, "NIVEL Y SESIÓN", "LEVEL & SESSION");
+                let titulo = t(idioma, "nivel_sesion_titulo");
                 tarjeta(ui, ancho, alto, titulo, Icono::Candado, ACENTO, None, |ui| {
                     if self.estado.sesion_hasta > ahora {
                         let nivel = self
                             .estado
                             .nivel_sesion
-                            .map(|n| nivel_texto(n, en))
+                            .map(|n| nivel_texto(n, idioma))
                             .unwrap_or("—");
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(format!("{} {nivel}", t(en, "Sesión", "Session")))
+                                RichText::new(t(idioma, "sesion_titulo").replace("{nivel}", nivel))
                                     .size(18.0)
                                     .strong()
                                     .color(TEXTO),
@@ -1234,28 +1277,20 @@ impl Panel {
                         barra_progreso(ui, fraccion, ACENTO);
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new(t(
-                                en,
-                                "Hasta que caduque, las acciones de este nivel no piden permiso.",
-                                "Until it expires, actions at this level need no permission.",
-                            ))
+                            RichText::new(t(idioma, "sesion_caduca_info"))
                             .size(12.5)
                             .color(SUAVE),
                         );
                     } else {
                         ui.label(
-                            RichText::new(t(en, "Permiso por acción", "Permission per action"))
+                            RichText::new(t(idioma, "permiso_por_accion"))
                                 .size(18.0)
                                 .strong()
                                 .color(TEXTO),
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(t(
-                                en,
-                                "Sin sesión de confianza: la IA pregunta antes de cada acción.",
-                                "No trust session: the AI asks before every action.",
-                            ))
+                            RichText::new(t(idioma, "sin_sesion_info"))
                             .size(12.5)
                             .color(SUAVE),
                         );
@@ -1263,11 +1298,11 @@ impl Panel {
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(format!(
-                            "{}: {}{}",
-                            t(en, "Nivel máximo", "Maximum level"),
-                            nivel_texto(self.config.nivel_maximo(), en),
+                            "{}{}",
+                            t(idioma, "nivel_maximo_linea")
+                                .replace("{nivel}", nivel_texto(self.config.nivel_maximo(), idioma)),
                             if self.config.solo_lectura {
-                                t(en, " · solo lectura", " · read only")
+                                t(idioma, "solo_lectura_sufijo")
                             } else {
                                 ""
                             }
@@ -1279,14 +1314,14 @@ impl Panel {
             }
             3 => {
                 // Mano y ojos de la IA.
-                let titulo = t(en, "MANO Y OJOS DE LA IA", "AI HAND & EYES");
+                let titulo = t(idioma, "mano_ojos_titulo");
                 tarjeta(ui, ancho, alto, titulo, Icono::Ojo, ACENTO, None, |ui| {
                     ui.horizontal(|ui| {
                         let mut mano = self.estado.mano_activa;
                         if ui
                             .checkbox(
                                 &mut mano,
-                                RichText::new(t(en, "Mano guante", "Glove hand")).size(13.5),
+                                RichText::new(t(idioma, "mano_guante")).size(13.5),
                             )
                             .changed()
                         {
@@ -1296,7 +1331,7 @@ impl Panel {
                         if ui
                             .checkbox(
                                 &mut ojos,
-                                RichText::new(t(en, "Ojos", "Eyes")).size(13.5),
+                                RichText::new(t(idioma, "ojos")).size(13.5),
                             )
                             .changed()
                         {
@@ -1305,29 +1340,23 @@ impl Panel {
                     });
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new(format!(
-                            "{}: {}",
-                            t(en, "Gesto", "Gesture"),
-                            if en {
-                                self.gesto_actual.nombre()
-                            } else {
-                                nombre_gesto(self.gesto_actual)
-                            }
-                        ))
+                        RichText::new(
+                            t(idioma, "gesto_actual")
+                                .replace("{gesto}", nombre_gesto(idioma, self.gesto_actual)),
+                        )
                         .size(13.5)
                         .strong()
                         .color(TEXTO),
                     );
                     ui.add(
                         Label::new(
-                            RichText::new(format!(
-                                "{} {}",
-                                t(en, "Mirando a:", "Looking at:"),
-                                if self.estado.mirando.is_empty() {
-                                    t(en, "nada ahora", "nothing right now")
+                            RichText::new(t(idioma, "mirando_linea").replace(
+                                "{valor}",
+                                &if self.estado.mirando.is_empty() {
+                                    t(idioma, "nada_ahora").to_string()
                                 } else {
-                                    &self.estado.mirando
-                                }
+                                    traducir_dato_conocido(idioma, &self.estado.mirando)
+                                },
                             ))
                             .size(12.5)
                             .color(SUAVE),
@@ -1336,17 +1365,19 @@ impl Panel {
                     );
                     ui.add(
                         Label::new(
-                            RichText::new(format!(
-                                "{} {} · ({}, {})",
-                                t(en, "Última acción:", "Last action:"),
-                                if self.estado.ultima_accion.is_empty() {
-                                    "—"
-                                } else {
-                                    &self.estado.ultima_accion
-                                },
-                                self.estado.mano_x,
-                                self.estado.mano_y
-                            ))
+                            RichText::new(
+                                t(idioma, "ultima_accion_linea")
+                                    .replace(
+                                        "{valor}",
+                                        if self.estado.ultima_accion.is_empty() {
+                                            "—"
+                                        } else {
+                                            &self.estado.ultima_accion
+                                        },
+                                    )
+                                    .replace("{x}", &self.estado.mano_x.to_string())
+                                    .replace("{y}", &self.estado.mano_y.to_string()),
+                            )
                             .size(12.0)
                             .color(TENUE),
                         )
@@ -1356,27 +1387,23 @@ impl Panel {
             }
             4 => {
                 // Ahorro de tokens.
-                let titulo = t(en, "AHORRO DE TOKENS", "TOKEN SAVINGS");
+                let titulo = t(idioma, "ahorro_titulo");
                 tarjeta(ui, ancho, alto, titulo, Icono::Ahorro, ACENTO, None, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(formato_bytes(self.estado.ahorro_bytes_total, en))
+                            RichText::new(formato_bytes(self.estado.ahorro_bytes_total, idioma))
                                 .size(27.0)
                                 .strong()
                                 .color(ACENTO),
                         );
                         ui.label(
-                            RichText::new(t(en, "ahorrados", "saved"))
+                            RichText::new(t(idioma, "ahorrados"))
                                 .size(13.0)
                                 .color(SUAVE),
                         );
                     });
                     ui.label(
-                        RichText::new(t(
-                            en,
-                            "frente a enviar la captura completa cada vez",
-                            "versus sending the full screenshot every time",
-                        ))
+                        RichText::new(t(idioma, "ahorro_frente"))
                         .size(12.5)
                         .color(SUAVE),
                     );
@@ -1384,11 +1411,8 @@ impl Panel {
                     ui.horizontal(|ui| {
                         chip(
                             ui,
-                            &format!(
-                                "{} {}",
-                                self.estado.capturas,
-                                t(en, "capturas", "screenshots")
-                            ),
+                            &t(idioma, "capturas_chip")
+                                .replace("{n}", &self.estado.capturas.to_string()),
                             GRIS,
                         );
                         if !self.estado.ultimo_hash.is_empty() {
@@ -1404,7 +1428,7 @@ impl Panel {
                     });
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("eco · mini · zoom · sin-cambios")
+                        RichText::new(t(idioma, "eco_linea"))
                             .size(12.0)
                             .monospace()
                             .color(TENUE),
@@ -1413,7 +1437,7 @@ impl Panel {
             }
             _ => {
                 // Lo que ve la IA: mini escena esquemática con la mano animada.
-                let titulo = t(en, "LO QUE VE LA IA", "WHAT THE AI SEES");
+                let titulo = t(idioma, "lo_que_ve_titulo");
                 tarjeta(ui, ancho, alto, titulo, Icono::Vista, ACENTO, None, |ui| {
                     self.escena_vista(ui, mano_moviendose, tiempo);
                 });
@@ -1425,7 +1449,7 @@ impl Panel {
     /// punto de acción. Es un esquema, etiquetado como vista previa cuando
     /// aún no hay captura real.
     fn escena_vista(&mut self, ui: &mut egui::Ui, mano_moviendose: &mut bool, tiempo: f64) {
-        let en = self.idioma_en;
+        let idioma = self.idioma;
         let alto = (ui.available_height() - 4.0).max(86.0);
         let (escena, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), alto), Sense::hover());
@@ -1450,7 +1474,7 @@ impl Panel {
             TARJETA_ALTA,
         );
         let titulo = if self.estado.ventana_titulo.is_empty() {
-            t(en, "Ventana autorizada", "Authorized window").to_string()
+            t(idioma, "ventana_autorizada").to_string()
         } else {
             recortar(&self.estado.ventana_titulo, 34)
         };
@@ -1535,9 +1559,9 @@ impl Panel {
         // Etiqueta honesta: esquema, no captura real.
         let hay_captura = self.estado.capturas > 0 && !self.estado.ultimo_hash.is_empty();
         let etiqueta = if hay_captura {
-            t(en, "ESCENA · ÚLTIMA CAPTURA REGISTRADA", "SCENE · LAST RECORDED SHOT")
+            t(idioma, "escena_ultima")
         } else {
-            t(en, "VISTA PREVIA · SIN CAPTURA REAL", "PREVIEW · NO REAL SHOT YET")
+            t(idioma, "vista_previa_sin_captura")
         };
         let fuente = FontId::proportional(9.5);
         let ancho_etiqueta = painter
@@ -1579,7 +1603,7 @@ impl Panel {
             painter.text(
                 ventana.center(),
                 Align2::CENTER_CENTER,
-                t(en, "DESACTIVADA", "DISABLED"),
+                t(idioma, "estado_desactivada"),
                 FontId::proportional(15.0),
                 ROJO,
             );
@@ -1592,7 +1616,7 @@ impl Panel {
             painter.text(
                 self.mano_pos + Vec2::new(0.0, 40.0),
                 Align2::CENTER_CENTER,
-                t(en, "Mano oculta", "Hand hidden"),
+                t(idioma, "mano_oculta"),
                 FontId::proportional(11.5),
                 SUAVE,
             );
@@ -1612,7 +1636,7 @@ impl Panel {
                 painter.text(
                     Pos2::new(ventana.right() - 10.0, ventana.bottom() - 15.0),
                     Align2::RIGHT_CENTER,
-                    t(en, "ojos desactivados", "eyes off"),
+                    t(idioma, "ojos_desactivados"),
                     FontId::proportional(10.5),
                     TENUE,
                 );
@@ -1621,46 +1645,32 @@ impl Panel {
     }
 }
 
-/// Selector segmentado ES / EN; devuelve el nuevo valor si se pulsa.
-fn selector_idioma(ui: &mut egui::Ui, en: bool) -> Option<bool> {
-    let (rect, respuesta) = ui.allocate_exact_size(Vec2::new(96.0, 36.0), Sense::click());
-    let painter = ui.painter();
-    painter.rect_filled(rect, Rounding::same(999.0), TARJETA);
-    painter.rect_stroke(rect, Rounding::same(999.0), Stroke::new(1.0_f32, BORDE));
-    let mitad = rect.width() / 2.0;
-    let activa = if en {
-        egui::Rect::from_min_size(Pos2::new(rect.left() + mitad, rect.top()), Vec2::new(mitad, rect.height()))
-    } else {
-        egui::Rect::from_min_size(rect.min, Vec2::new(mitad, rect.height()))
-    };
-    painter.rect_filled(activa.shrink(3.0), Rounding::same(999.0), ACENTO);
-    for (i, texto) in ["ES", "EN"].iter().enumerate() {
-        let centro = Pos2::new(
-            rect.left() + mitad * (i as f32 + 0.5),
-            rect.center().y,
-        );
-        let seleccionado = (i == 1) == en;
-        painter.text(
-            centro,
-            Align2::CENTER_CENTER,
-            *texto,
-            FontId::proportional(12.5),
-            if seleccionado { OSCURO } else { SUAVE },
-        );
-    }
-    if respuesta.clicked() {
-        if let Some(pos) = respuesta.interact_pointer_pos() {
-            let nuevo_en = pos.x > rect.center().x;
-            if nuevo_en != en {
-                return Some(nuevo_en);
+/// Selector de idioma del panel: desplegable con los nombres en su
+/// propio idioma (Español, English, 简体中文, 日本語). Devuelve el nuevo
+/// idioma si el dueño elige otro; se aplica sin reiniciar y se guarda en
+/// config (ver `Accion::Idioma`).
+fn selector_idioma(ui: &mut egui::Ui, idioma: Idioma) -> Option<Idioma> {
+    let mut seleccionado = idioma;
+    let respuesta = egui::ComboBox::from_id_salt("selector_idioma")
+        .selected_text(RichText::new(idioma.nombre_nativo()).size(13.5).strong())
+        .width(158.0)
+        .show_ui(ui, |ui| {
+            for opcion in Idioma::TODOS {
+                ui.selectable_value(&mut seleccionado, opcion, opcion.nombre_nativo());
             }
-        }
+        })
+        .response
+        .on_hover_text(t(idioma, "idioma_etiqueta"));
+    let _ = respuesta;
+    if seleccionado != idioma {
+        Some(seleccionado)
+    } else {
+        None
     }
-    None
 }
 
 /// Mini ventana esquemática con botones — ▢ ✕ a la derecha.
-fn mini_ventana(ui: &mut egui::Ui, en: bool) {
+fn mini_ventana(ui: &mut egui::Ui, idioma: Idioma) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, Rounding::same(8.0), FONDO_ALTO);
@@ -1693,7 +1703,7 @@ fn mini_ventana(ui: &mut egui::Ui, en: bool) {
     painter.text(
         zona.center(),
         Align2::CENTER_CENTER,
-        t(en, "zona autorizada", "authorized area"),
+        t(idioma, "zona_autorizada"),
         FontId::proportional(10.5),
         alfa(ACENTO, 0.9),
     );
@@ -1716,13 +1726,13 @@ fn barra_progreso(ui: &mut egui::Ui, fraccion: f32, color: Color32) {
 impl Panel {
     /// Interruptores grandes del dueño: control total y administrador.
     fn interruptores(&mut self, ui: &mut egui::Ui, accion: &mut Option<Accion>) {
-        let en = self.idioma_en;
+        let idioma = self.idioma;
         let ahora = ahora_unix();
         let hueco = 16.0;
         let ancho_total = ui.available_width();
         let columnas = if ancho_total >= 760.0 { 2 } else { 1 };
         let ancho = (ancho_total - hueco * (columnas as f32 - 1.0)) / columnas as f32;
-        let alto = 148.0;
+        let alto = 160.0;
 
         let total_activo = self.estado.total_activo(ahora);
         let admin_activo = self.estado.admin_activo(ahora);
@@ -1730,12 +1740,8 @@ impl Panel {
         let dibujar_uno = |ui: &mut egui::Ui, es_total: bool, accion: &mut Option<Accion>| {
             let (titulo, descripcion, icono, color, activo, hasta, minutos) = if es_total {
                 (
-                    t(en, "Control total", "Full control"),
-                    t(
-                        en,
-                        "La IA podrá actuar en todo el equipo, no solo en la ventana y el monitor autorizados.",
-                        "The AI may act across the whole computer, not only in the authorized window and monitor.",
-                    ),
+                    t(idioma, "control_total"),
+                    t(idioma, "control_total_desc"),
                     Icono::Globo,
                     AMBAR,
                     total_activo,
@@ -1744,12 +1750,8 @@ impl Panel {
                 )
             } else {
                 (
-                    t(en, "Administrador", "Administrator"),
-                    t(
-                        en,
-                        "La IA podrá pedir privilegios de administrador. Tu contraseña la escribes tú en el aviso del sistema; ManoSegura nunca la ve.",
-                        "The AI may request administrator privileges. You type your password in the system prompt; ManoSegura never sees it.",
-                    ),
+                    t(idioma, "administrador"),
+                    t(idioma, "administrador_desc"),
                     Icono::Escudo,
                     VIOLETA,
                     admin_activo,
@@ -1777,24 +1779,21 @@ impl Panel {
                             ui.add_space(7.0);
                             if activo {
                                 ui.label(
-                                    RichText::new(format!(
-                                        "{} · {} {}",
-                                        t(en, "ACTIVO", "ON"),
-                                        t(en, "caduca en", "expires in"),
-                                        formato_cuenta(hasta - ahora)
-                                    ))
+                                    RichText::new(
+                                        t(idioma, "activo_caduca").replace(
+                                            "{tiempo}",
+                                            &formato_cuenta(hasta - ahora),
+                                        ),
+                                    )
                                     .size(12.5)
                                     .strong()
                                     .color(color),
                                 );
                             } else {
                                 ui.label(
-                                    RichText::new(format!(
-                                        "{} · {} {:.0} {}",
-                                        t(en, "Apagado", "Off"),
-                                        t(en, "se activa", "turns on for"),
-                                        minutos,
-                                        t(en, "min con tu confirmación", "min with your confirmation")
+                                    RichText::new(t(idioma, "apagado_se_activa").replace(
+                                        "{minutos}",
+                                        &format!("{minutos:.0}"),
                                     ))
                                     .size(12.5)
                                     .color(TENUE),
@@ -1830,29 +1829,29 @@ impl Panel {
 
     /// Botones grandes: Pausar/Reanudar, PÁNICO, Cerrar sesión, Reactivar.
     fn botones(&self, ui: &mut egui::Ui, accion: &mut Option<Accion>) {
-        let en = self.idioma_en;
+        let idioma = self.idioma;
         let hueco = 16.0;
         let ancho_total = ui.available_width();
         let columnas = if ancho_total >= 860.0 { 4 } else { 2 };
         let ancho = (ancho_total - hueco * (columnas as f32 - 1.0)) / columnas as f32;
 
         let (texto_pausa, icono_pausa, color_pausa) = if self.estado.pausada {
-            (t(en, "Reanudar", "Resume"), Icono::Play, ACENTO)
+            (t(idioma, "reanudar"), Icono::Play, ACENTO)
         } else {
-            (t(en, "Pausar", "Pause"), Icono::Pausa, AMBAR)
+            (t(idioma, "pausar"), Icono::Pausa, AMBAR)
         };
         let definiciones: [(&str, Icono, Color32, Color32, Accion); 4] = [
             (texto_pausa, icono_pausa, color_pausa, OSCURO, Accion::Pausa),
-            (t(en, "PÁNICO", "PANIC"), Icono::Panico, ROJO, TEXTO, Accion::PanicoPedir),
+            (t(idioma, "panico_boton"), Icono::Panico, ROJO, TEXTO, Accion::PanicoPedir),
             (
-                t(en, "Cerrar sesión", "End session"),
+                t(idioma, "cerrar_sesion_boton"),
                 Icono::CerrarSesion,
                 TARJETA_ALTA,
                 TEXTO,
                 Accion::CerrarSesionPedir,
             ),
             (
-                t(en, "Reactivar", "Re-enable"),
+                t(idioma, "reactivar"),
                 Icono::Reactivar,
                 ACENTO,
                 OSCURO,
@@ -1887,24 +1886,20 @@ impl Panel {
 
     /// Registro reciente de auditoría con iconos de texto por acción.
     fn registro_reciente(&self, ui: &mut egui::Ui) {
-        let en = self.idioma_en;
+        let idioma = self.idioma;
         let ancho = ui.available_width();
         tarjeta(
             ui,
             ancho,
             252.0,
-            t(en, "REGISTRO RECIENTE", "RECENT ACTIVITY"),
+            t(idioma, "registro_titulo"),
             Icono::Registro,
             ACENTO,
             None,
             |ui| {
                 if self.registro.is_empty() {
                     ui.label(
-                        RichText::new(t(
-                            en,
-                            "Todavía no hay actividad registrada.",
-                            "No activity recorded yet.",
-                        ))
+                        RichText::new(t(idioma, "registro_vacio"))
                         .size(13.0)
                         .color(SUAVE),
                     );
@@ -1964,12 +1959,19 @@ impl Panel {
                                     .color(ACENTO),
                             );
                             hijo.label(
-                                RichText::new(campo_hora(entrada, en))
+                                RichText::new(campo_hora(entrada, idioma))
                                     .size(12.0)
                                     .monospace()
                                     .color(TENUE),
                             );
                             if !nivel.is_empty() {
+                                // Nivel en el idioma del panel; lo demás, tal cual.
+                                let nivel = match nivel.as_str() {
+                                    "ver" => t(idioma, "nivel_ver"),
+                                    "control" => t(idioma, "nivel_control"),
+                                    "consola" => t(idioma, "nivel_consola"),
+                                    otro => otro,
+                                };
                                 hijo.label(
                                     RichText::new(format!("[{nivel}]"))
                                         .size(12.0)
@@ -1988,14 +1990,14 @@ impl Panel {
                                 .color(TEXTO),
                             );
                             if ambito == "total" {
-                                chip(&mut hijo, "total", AMBAR);
+                                chip(&mut hijo, t(idioma, "registro_total"), AMBAR);
                             }
                             if admin {
-                                chip(&mut hijo, "admin", VIOLETA);
+                                chip(&mut hijo, t(idioma, "registro_admin"), VIOLETA);
                             }
                             hijo.add(
                                 Label::new(
-                                    RichText::new(recortar(&detalle, 72))
+                                    RichText::new(recortar(&traducir_dato_conocido(idioma, &detalle), 72))
                                         .size(12.5)
                                         .color(SUAVE),
                                 )
@@ -2006,7 +2008,7 @@ impl Panel {
                                     Layout::right_to_left(Align::Center),
                                     |ui| {
                                         ui.label(
-                                            RichText::new(recortar(&resultado, 34))
+                                            RichText::new(recortar(&traducir_dato_conocido(idioma, &resultado), 34))
                                                 .size(12.0)
                                                 .strong()
                                                 .color(color_resultado),
@@ -2023,52 +2025,36 @@ impl Panel {
     /// Diálogo de confirmación para pánico, control total, administrador y
     /// cierre de sesión.
     fn dibujar_confirmacion(&self, ctx: &egui::Context, accion: &mut Option<Accion>) {
-        let en = self.idioma_en;
+        let idioma = self.idioma;
         let clave = self.confirmar.as_deref().unwrap_or("");
         let (titulo, cuerpo, icono, color, texto_confirmar) = match clave {
             "panico" => (
-                t(en, "¿Pánico?", "Panic?"),
-                t(
-                    en,
-                    "ManoSegura se desactivará al instante: se cancelan la sesión, el control total y el administrador. Podrás reactivarla cuando quieras.",
-                    "ManoSegura will switch off immediately: session, full control and administrator are cancelled. You can re-enable it any time.",
-                ),
+                t(idioma, "panico_titulo"),
+                t(idioma, "panico_cuerpo"),
                 Icono::Panico,
                 ROJO,
-                t(en, "Sí, desactivar", "Yes, disable"),
+                t(idioma, "si_desactivar"),
             ),
             "total" => (
-                t(en, "¿Activar el control total?", "Turn on full control?"),
-                t(
-                    en,
-                    "La IA podrá actuar en todo el equipo, fuera de la ventana y el monitor autorizados, hasta que caduque o lo apagues.",
-                    "The AI may act across the whole computer, outside the authorized window and monitor, until it expires or you turn it off.",
-                ),
+                t(idioma, "total_titulo"),
+                t(idioma, "total_cuerpo"),
                 Icono::Globo,
                 AMBAR,
-                t(en, "Sí, activar", "Yes, turn on"),
+                t(idioma, "si_activar"),
             ),
             "admin" => (
-                t(en, "¿Activar el administrador?", "Turn on administrator?"),
-                t(
-                    en,
-                    "La IA podrá pedir privilegios de administrador hasta que caduque o lo apagues. Tu contraseña la escribes tú en el aviso del sistema; ManoSegura nunca la ve ni la guarda.",
-                    "The AI may request administrator privileges until it expires or you turn it off. You type your password in the system prompt; ManoSegura never sees or stores it.",
-                ),
+                t(idioma, "admin_titulo"),
+                t(idioma, "admin_cuerpo"),
                 Icono::Escudo,
                 VIOLETA,
-                t(en, "Sí, activar", "Yes, turn on"),
+                t(idioma, "si_activar"),
             ),
             _ => (
-                t(en, "¿Cerrar la sesión de confianza?", "End the trust session?"),
-                t(
-                    en,
-                    "La IA volverá a pedirte permiso antes de cada acción.",
-                    "The AI will ask your permission before every action again.",
-                ),
+                t(idioma, "cerrar_sesion_titulo"),
+                t(idioma, "cerrar_sesion_cuerpo"),
                 Icono::CerrarSesion,
                 GRIS,
-                t(en, "Sí, cerrar", "Yes, end it"),
+                t(idioma, "si_cerrar"),
             ),
         };
         let minutos = match clave {
@@ -2110,11 +2096,9 @@ impl Panel {
                         ui.label(RichText::new(titulo).size(20.0).strong().color(TEXTO));
                         if let Some(minutos) = minutos {
                             ui.label(
-                                RichText::new(format!(
-                                    "{} {:.0} {}",
-                                    t(en, "Caducará en", "Expires in"),
-                                    minutos,
-                                    t(en, "minutos", "minutes")
+                                RichText::new(t(idioma, "caducara_en").replace(
+                                    "{minutos}",
+                                    &format!("{minutos:.0}"),
                                 ))
                                 .size(12.5)
                                 .strong()
@@ -2133,7 +2117,7 @@ impl Panel {
                     if boton_grande(
                         ui,
                         ancho_boton,
-                        t(en, "Cancelar", "Cancel"),
+                        t(idioma, "cancelar"),
                         Icono::CerrarSesion,
                         TARJETA_ALTA,
                         TEXTO,
@@ -2272,9 +2256,10 @@ fn boton_grande(
 // ---------------------------------------------------------------------------
 
 /// Pantalla completa con los ocho gestos visibles en tarjetas
-/// (para generar la vista JPG de gestos).
-pub fn dibujar_escena_gestos(ctx: &egui::Context) {
+/// (para generar la vista JPG de gestos), en el idioma pedido.
+pub fn dibujar_escena_gestos(ctx: &egui::Context, idioma: Idioma) {
     aplicar_tema(ctx);
+    instalar_fuente_cjk(ctx, idioma);
     let tiempo = ctx.input(|i| i.time);
     egui::CentralPanel::default()
         .frame(Frame::none().fill(FONDO))
@@ -2313,15 +2298,13 @@ pub fn dibujar_escena_gestos(ctx: &egui::Context) {
                                     RichText::new("Segura").size(27.0).strong().color(ACENTO),
                                 );
                                 ui.label(
-                                    RichText::new("  ·  los gestos de la mano")
+                                    RichText::new(t(idioma, "gestos_titulo_sufijo"))
                                         .size(20.0)
                                         .color(SUAVE),
                                 );
                             });
                             ui.label(
-                                RichText::new(
-                                    "La mano guante con ojos sigue el punto de acción desde arriba, sin taparlo y sin tocar tu ratón.",
-                                )
+                                RichText::new(t(idioma, "gestos_subtitulo"))
                                 .size(13.5)
                                 .color(SUAVE),
                             );
@@ -2383,14 +2366,14 @@ pub fn dibujar_escena_gestos(ctx: &egui::Context) {
                                         .layout(Layout::top_down(Align::Center)),
                                 );
                                 texto.label(
-                                    RichText::new(nombre_gesto(gesto))
+                                    RichText::new(nombre_gesto(idioma, gesto))
                                         .size(19.0)
                                         .strong()
                                         .color(TEXTO),
                                 );
                                 texto.add_space(3.0);
                                 texto.label(
-                                    RichText::new(descripcion_gesto(gesto))
+                                    RichText::new(descripcion_gesto(idioma, gesto))
                                         .size(12.5)
                                         .color(SUAVE),
                                 );
@@ -2403,9 +2386,7 @@ pub fn dibujar_escena_gestos(ctx: &egui::Context) {
                     ui.add_space(14.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new(
-                                "En espera, la mano se levanta y mira de frente: pide tu permiso antes de seguir.",
-                            )
+                            RichText::new(t(idioma, "gestos_pie"))
                             .size(13.0)
                             .color(TENUE),
                         );
@@ -2415,10 +2396,18 @@ pub fn dibujar_escena_gestos(ctx: &egui::Context) {
     ctx.request_repaint_after(Duration::from_millis(300));
 }
 
-/// Portada profesional para el README: marca, lema ES/EN, mano grande y
+/// Portada profesional para el README: marca, lema en el idioma pedido
+/// (con el lema en inglés o español como secundario), mano grande y
 /// tres rasgos.
-pub fn dibujar_portada(ctx: &egui::Context) {
+pub fn dibujar_portada(ctx: &egui::Context, idioma: Idioma) {
     aplicar_tema(ctx);
+    instalar_fuente_cjk(ctx, idioma);
+    // Lema secundario: inglés, salvo en inglés, que va el español.
+    let lema_secundario = if idioma == Idioma::En {
+        t(Idioma::Es, "lema")
+    } else {
+        t(Idioma::En, "lema")
+    };
     let tiempo = ctx.input(|i| i.time);
     egui::CentralPanel::default()
         .frame(Frame::none().fill(FONDO))
@@ -2434,7 +2423,7 @@ pub fn dibujar_portada(ctx: &egui::Context) {
                         ui.vertical(|ui| {
                             ui.set_width(ancho_total * 0.54);
                             ui.add_space(alto_total * 0.04);
-                            chip(ui, "MANO REMOTA SEGURA PARA IA · SAFE AI HAND", ACENTO);
+                            chip(ui, t(idioma, "portada_chip"), ACENTO);
                             ui.add_space(22.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -2447,26 +2436,20 @@ pub fn dibujar_portada(ctx: &egui::Context) {
                             });
                             ui.add_space(10.0);
                             ui.label(
-                                RichText::new(
-                                    "Una ventana. Un monitor. Tu permiso. Pocos tokens.",
-                                )
+                                RichText::new(t(idioma, "lema"))
                                 .size(25.0)
                                 .strong()
                                 .color(TEXTO),
                             );
                             ui.add_space(6.0);
                             ui.label(
-                                RichText::new(
-                                    "One window. One monitor. Your permission. Few tokens.",
-                                )
+                                RichText::new(lema_secundario)
                                 .size(17.0)
                                 .color(SUAVE),
                             );
                             ui.add_space(18.0);
                             ui.label(
-                                RichText::new(
-                                    "Tu asistente de IA ve y actúa solo donde tú le dejas: una ventana autorizada en un monitor de trabajo, con permiso por acción o sesión con caducidad, botón de pánico y registro de todo lo que hace. Sin nube y sin cuentas: todo ocurre en tu PC.",
-                                )
+                                RichText::new(t(idioma, "portada_descripcion"))
                                 .size(15.5)
                                 .color(SUAVE),
                             );
@@ -2475,20 +2458,20 @@ pub fn dibujar_portada(ctx: &egui::Context) {
                             let rasgos: [(Icono, &str, &str, Color32); 3] = [
                                 (
                                     Icono::Ventana,
-                                    "Confinado de verdad",
-                                    "Una ventana y un monitor; el resto de tu equipo queda fuera de su alcance.",
+                                    t(idioma, "rasgo_confinado_titulo"),
+                                    t(idioma, "rasgo_confinado_desc"),
                                     ACENTO,
                                 ),
                                 (
                                     Icono::Escudo,
-                                    "Tu permiso, siempre",
-                                    "Consentimiento por acción, sesiones con caducidad, control total y administrador solo si tú los activas.",
+                                    t(idioma, "rasgo_permiso_titulo"),
+                                    t(idioma, "rasgo_permiso_desc"),
                                     VIOLETA,
                                 ),
                                 (
                                     Icono::Ahorro,
-                                    "Pocos tokens",
-                                    "Capturas eco, mini y zoom, y «sin cambios» cuando la pantalla no se mueve.",
+                                    t(idioma, "rasgo_tokens_titulo"),
+                                    t(idioma, "rasgo_tokens_desc"),
                                     AMBAR,
                                 ),
                             ];
@@ -2564,7 +2547,7 @@ pub fn dibujar_portada(ctx: &egui::Context) {
                         painter.text(
                             Pos2::new(ventana.left() + 16.0, barra.center().y),
                             Align2::LEFT_CENTER,
-                            "Ventana autorizada",
+                            t(idioma, "ventana_autorizada"),
                             FontId::proportional(13.0),
                             SUAVE,
                         );
@@ -2607,7 +2590,7 @@ pub fn dibujar_portada(ctx: &egui::Context) {
                         painter.text(
                             punto,
                             Align2::CENTER_CENTER,
-                            "Aceptar",
+                            t(idioma, "portada_aceptar"),
                             FontId::proportional(16.0),
                             TEXTO,
                         );
@@ -2638,15 +2621,26 @@ pub fn dibujar_portada(ctx: &egui::Context) {
                             (punto - centro_mano).normalized(),
                         );
                         // Pastilla de estado sobre el panel.
+                        let texto_estado =
+                            format!("● {}", t(idioma, "estado_activa"));
+                        let ancho_pastilla = painter
+                            .layout_no_wrap(
+                                texto_estado.clone(),
+                                FontId::proportional(13.5),
+                                OSCURO,
+                            )
+                            .size()
+                            .x
+                            + 32.0;
                         let pastilla = egui::Rect::from_min_size(
                             Pos2::new(panel.left() + 24.0, panel.top() + 20.0),
-                            Vec2::new(118.0, 34.0),
+                            Vec2::new(ancho_pastilla.max(118.0), 34.0),
                         );
                         painter.rect_filled(pastilla, Rounding::same(999.0), ACENTO);
                         painter.text(
                             pastilla.center(),
                             Align2::CENTER_CENTER,
-                            "● ACTIVA",
+                            texto_estado,
                             FontId::proportional(13.5),
                             OSCURO,
                         );
@@ -2654,9 +2648,7 @@ pub fn dibujar_portada(ctx: &egui::Context) {
                     ui.add_space(18.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(
-                                "Todo ocurre en tu PC · Sin nube · Sin cuentas · Español / English",
-                            )
+                            RichText::new(t(idioma, "portada_pie"))
                             .size(13.0)
                             .color(TENUE),
                         );

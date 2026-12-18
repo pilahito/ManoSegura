@@ -1,6 +1,6 @@
 ---
 name: manosegura
-description: Controla UNA ventana en UN monitor del PC del usuario (Windows o Linux/Hyprland) con permiso por acción - ratón, teclado, captura eco de pocos tokens y consola con lista blanca, todo en Rust. Control total y administrador solo si el dueño los activa. Úsala cuando el usuario te pida actuar en su escritorio con ManoSegura; nunca actives tú esos modos ni pidas contraseñas.
+description: Controla UNA ventana en UN monitor del PC del usuario (Windows o Linux/Hyprland) con permiso por acción - ratón, teclado, captura eco de pocos tokens y consola con lista blanca, todo en Rust. Panel en Español / English / 简体中文 / 日本語. Control total y administrador solo si el dueño los activa. Úsala cuando el usuario te pida actuar en su escritorio con ManoSegura; nunca actives tú esos modos ni pidas contraseñas.
 ---
 
 # ManoSegura 3.0 — skill para agentes de IA
@@ -17,6 +17,14 @@ código es Rust: un solo binario `manosegura` en Windows y Linux.
   línea, pocos tokens), `--token X` si el usuario activó `RequerirToken`.
 - `manosegura panel` abre el panel del dueño; `manosegura overlay` la mano
   con ojos transparente que deja pasar los clics del usuario.
+- **Idiomas del panel**: Español (es-ES, predeterminado), English,
+  简体中文 (zh-CN) y 日本語 (ja). El dueño los cambia en el selector de la
+  cabecera del panel; se aplica sin reiniciar y se guarda en `config.json`
+  como `"Idioma": "es-ES"|"en"|"zh-CN"|"ja"` (una config antigua con
+  `idioma_en` se respeta como migración). Los comandos no se traducen. Si
+  falta la fuente CJK del sistema, el panel avisa con el paquete a
+  instalar (Arch/CachyOS `noto-fonts-cjk`, Debian/Ubuntu `fonts-noto-cjk`,
+  Windows: paquete de idioma); no instales nada tú, díselo al usuario.
 
 ## Flujo correcto (pocos tokens)
 1. `monitors --compact` → elige con el usuario dónde trabajas:
@@ -92,4 +100,6 @@ gloved-hand-with-eyes virtual cursor that follows your action point from
 above without touching the user's real mouse. Full-control and admin modes
 are owner-only, time-boxed opt-ins (UAC on Windows, pkexec/sudo prompt on
 Linux); never enable them yourself and never ask for passwords. Stay in the
-box, respect refusals (exit 2/3), never handle passwords or payments.
+box, respect refusals (exit 2/3), never handle passwords or payments. The
+owner panel UI is available in Español / English / 简体中文 / 日本語 via the
+header selector, saved as `Idioma` in `config.json`; commands stay as-is.
