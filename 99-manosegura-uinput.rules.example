@@ -1,0 +1,7 @@
+# Ejemplo de regla udev para ydotool (/dev/uinput). ManoSegura NUNCA la escribe:
+# copiala tu solo si quieres, y revisala antes.
+#   sudo cp 99-manosegura-uinput.rules.example /etc/udev/rules.d/99-manosegura-uinput.rules
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+# Despues: systemctl --user enable --now ydotool   (daemon ydotoold)
+KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
+# Tu usuario debe estar en el grupo input:  sudo usermod -aG input $USER  (cierra sesion despues)

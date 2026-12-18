@@ -1,4 +1,6 @@
+target/
 config.json
+estado.json
 state/
 logs/
 shots/

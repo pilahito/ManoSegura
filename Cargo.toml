@@ -1,0 +1,19 @@
+[package]
+name = "manosegura"
+version = "3.0.0"
+edition = "2021"
+description = "ManoSegura: mano remota segura para asistentes de IA. Una ventana, un monitor, tu permiso, pocos tokens."
+license = "LicenseRef-ManoSegura-SAL-1.0"
+
+[[bin]]
+name = "manosegura"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "=0.29.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+
+[profile.release]
+opt-level = 2
