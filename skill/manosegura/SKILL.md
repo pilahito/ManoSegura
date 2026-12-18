@@ -1,6 +1,6 @@
 ---
 name: manosegura
-description: Controla UNA ventana en UN monitor del PC del usuario (Windows o Linux/Hyprland) con permiso por acción - ratón, teclado, captura eco de pocos tokens y consola con lista blanca. Úsala cuando el usuario te pida actuar en su escritorio con ManoSegura; nunca para salirte de la ventana/monitor autorizado.
+description: Controla UNA ventana en UN monitor del PC del usuario (Windows o Linux/Hyprland) con permiso por acción - ratón, teclado, captura eco de pocos tokens y consola con lista blanca. Control total y administrador solo si el dueño los activa. Úsala cuando el usuario te pida actuar en su escritorio con ManoSegura; nunca actives tú esos modos ni pidas contraseñas.
 ---
 
 # ManoSegura — skill para agentes de IA
@@ -50,12 +50,26 @@ por acción o sesión con nivel y caducidad. Sin nube ni cuentas.
 - `mano on|off|status` la enciende/apaga; tamaño/opacidad/ojos en `config.json`
   (`ManoTamano`, `ManoOpacidad`, `OjosIA`).
 
+## Control total y administrador (solo los activa el dueño)
+- Por defecto estás confinado a una ventana en un monitor. El **control
+  total** (`total on`) y el **administrador** (`admin on`: aviso UAC en
+  Windows, aviso pkexec/sudo en Linux) los activa **solo el dueño**, con
+  caducidad; tú nunca los actives ni insistas si están apagados.
+- **Nunca pidas, recibas ni escribas contraseñas**: la del sistema la escribe
+  el usuario en el aviso de Windows/polkit/sudo. Si un comando necesita sudo
+  y el modo administrador está apagado, dilo y para; no busques rodeos.
+- En modo total puedes trabajar en cualquier ventana/monitor y `open <app>`,
+  pero sigue gastando pocos tokens (eco, árbol, lotes) y respeta las reglas
+  duras: nada de login, contraseñas ni pagos. Los comandos destructivos piden
+  confirmación expresa del dueño acción a acción; los catastróficos están
+  bloqueados siempre. `status` te dice ámbito y admin vigentes.
+
 ## Nunca hagas
 - Salirte de la ventana/monitor autorizado, ni capturar otros monitores.
 - Actuar en ventanas de login/contraseña, Gmail/correo, X o pagos/banca
   (ManoSegura las rechaza; no busques rodeos).
 - Escribir contraseñas, usar `Win/Super`, `Alt+F4` o combinaciones bloqueadas.
-- Comandos de consola fuera de la lista blanca o destructivos (bloqueados siempre).
+- Comandos de consola fuera de la lista blanca; destructivos sin la confirmación expresa del dueño; catastróficos nunca.
 - Instalar herramientas por tu cuenta: si falta grim/ydotool/xdotool/zenity,
   ManoSegura dice el comando; que lo instale el usuario.
 - Fingir éxito: si algo dice «Sin verificar» o falla, dilo tal cual.
@@ -73,5 +87,5 @@ ManoSegura lets an AI act inside one user-authorized window on one chosen
 monitor (Windows PowerShell or Linux Python), with per-action consent, levels
 ver/control/consola, pause and panic, token-saving eco screenshots, an
 allowlisted console, and a gloved-hand-with-eyes virtual cursor that follows
-your action point from above without touching the user's real mouse. Stay in
+your action point from above without touching the user's real mouse. Full-control and admin modes are owner-only, time-boxed opt-ins (UAC on Windows, pkexec/sudo prompt on Linux); never enable them yourself and never ask for passwords. Stay in
 the box, respect refusals (exit 2/3), never handle passwords or payments.

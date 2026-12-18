@@ -1,6 +1,6 @@
-# ManoSegura 2.3 🖐️👀🔒
+# ManoSegura 2.4 🖐️👀🔒
 
-![Portada de ManoSegura 2.3 (vista previa del diseño)](vistas/portada-readme.jpg)
+![Portada de ManoSegura 2.4 (vista previa del diseño)](vistas/portada-readme.jpg)
 
 **Una ventana. Un monitor. Tu permiso. Pocos tokens. Dos ratones: el tuyo intacto y el de la IA con guante y ojos.** / **One window. One monitor. Your permission. Few tokens. Two mice: yours untouched, the AI's gloved with eyes.**
 
@@ -9,11 +9,21 @@
 
 Windows: PowerShell 5.1+. Linux: Python 3 + herramientas del sistema (grim/ydotool/hyprctl o xdotool/maim). Sin descargas de ManoSegura, sin nube ni cuentas. / No cloud, no accounts.
 
-> **Estado / Status:** 2.3.0 sobre la 2.2 (interfaz profesional: sistema de diseño propio, panel por tarjetas y mano/ojos redibujados, en Windows y Linux). Lógica pura con tests en Windows (`tests\Test-Logica.ps1`, 80 tests) y Linux (`linux/tests/test_logica.py`, 37/37 en seco); el control real está **«Sin verificar en Windows»** y **«Sin verificar en Hyprland real»** hasta las pruebas exactas de abajo.
+> **Estado / Status:** 2.4.0 sobre la 2.3 (control total y modo administrador opt-in del dueño: UAC en Windows, pkexec/sudo en Linux, siempre con caducidad). Lógica pura con tests en Windows (`tests\Test-Logica.ps1`, 94 tests) y Linux (`linux/tests/test_logica.py`, 56/56 en seco); el control real está **«Sin verificar en Windows»** y **«Sin verificar en Hyprland real»** hasta las pruebas exactas de abajo.
 
 ---
 
 ## Español
+
+### Novedades 2.4: control total y administrador, solo si tú los activas
+- **Modo control total** (`total on [minutos]` / interruptor 🌐 del panel, **apagado por defecto**, caducidad `TotalMinutos`, 30 min): con tu confirmación expresa, la IA puede trabajar en **cualquier ventana y monitor**, **abrir aplicaciones** (`open <aplicación>`) y usar consola amplia (lista blanca normal + `ConsolaPermitidosAdmin`). Sin él, sigue el confinamiento de siempre: una ventana en un monitor. La mano guante con ojos sigue mostrando dónde actúa; pausa y pánico cortan igual de rápido, y el pánico apaga también los modos.
+- **Modo administrador en Windows** (`admin on [minutos]` / interruptor 🛡 del panel, caducidad `AdminMinutos`, 15 min): ManoSegura se relanza elevado y **Windows muestra su aviso UAC**; aceptas tú (y escribes tu contraseña solo si Windows la pide, en su aviso). Indicador «ADMINISTRADOR» en panel y cartel. Si rechazas el UAC, se queda en modo normal y queda registrado.
+- **Administrador en Linux / sudo** (`admin on [minutos]` / interruptor 🛡): sale el **aviso gráfico de contraseña del sistema** (`pkexec`/polkit; en TitanOS/Hyprland con tu agente polkit habitual) o `sudo` en terminal. **La contraseña la escribes tú en el aviso del sistema: ManoSegura nunca la ve, ni la guarda, ni la pasa por argumentos ni por la IA.** Comandos con `sudo` solo dentro de este modo y con la lista blanca ampliada; sin pkexec/sudo, mensaje claro con qué instalar, sin instalar nada automáticamente.
+- **Reglas que no se mueven ni en total ni en administrador**: nunca escribir contraseñas ni en campos de contraseña, nunca login ni pagos por la IA, y los comandos **destructivos piden tu confirmación expresa acción a acción** (sin sesión ni lotes); los catastróficos (format, mkfs, `rm -rf /`, diskpart…) están **bloqueados siempre**.
+- **Auditoría reforzada**: cada acción registra hora, nivel, **ámbito** (ventana/total), **admin** sí/no y resultado en `logs/auditoria.jsonl`; el panel muestra el resumen y los interruptores con su estado.
+- **Riesgos honestos**: en control total la IA ya no está confinada a una ventana, y en administrador sus comandos corren con privilegio del sistema. Por eso ambos modos nacen apagados, caducan solos, solo los activas tú y el pánico los corta. Actívalos solo mientras los necesites.
+
+![Panel de ManoSegura 2.4 con interruptores de control total y administrador (vista previa del diseño)](vistas/panel-2.4-modos.jpg)
 
 ### Novedades 2.3: interfaz profesional
 - **Sistema de diseño propio ManoSegura**: paleta oscura profesional con acento verde ManoSegura, tipografía del sistema con jerarquía clara, espaciados consistentes, tarjetas redondeadas con borde y sombra sutil (GDI+ en Windows, CSS GTK en Linux) y estados con color semántico: **verde** activa, **ámbar** pausa/espera, **rojo** pánico, **gris** inactiva. La paleta y los estados viven en la lógica pura (`Get-PaletaManoSegura` / `PALETA`, `Get-EstadoVisual` / `estado_visual`) con tests en ambos sistemas.
@@ -67,9 +77,9 @@ Ejemplo medido con una imagen sintética 1920×1080 generada para esta versión:
 - Todo ocurre en tu PC: sin nube, sin cuentas, sin telemetría. El registro no sale del equipo.
 
 ### ManoSegura frente a Remote Desktop Commander
-| | ManoSegura 2.3 | Remote Desktop Commander |
+| | ManoSegura 2.4 | Remote Desktop Commander |
 |---|---|---|
-| Alcance | Una ventana y un monitor que tú eliges | Todo el equipo emparejado (archivos, terminal, procesos) |
+| Alcance | Una ventana y un monitor por defecto; control total y administrador solo si tú los activas, con caducidad | Todo el equipo emparejado (archivos, terminal, procesos) |
 | Permiso | Por acción o sesión con nivel y caducidad | Emparejamiento OAuth; acceso amplio tras conectar |
 | Consola | Lista blanca + bloqueo de destructivos + registro | Terminal completa |
 | Ratón/teclado/pantalla | Sí, solo en la zona autorizada; mano guante con ojos como ratón de la IA, el tuyo intacto | Según variante (capturas y control en algunas) |
@@ -80,7 +90,7 @@ Ejemplo medido con una imagen sintética 1920×1080 generada para esta versión:
 | Sistemas | Windows y Linux (Hyprland/Wayland/X11) | Windows, macOS y Linux |
 | Archivos/procesos | No (a propósito) | Sí |
 
-Honesto: si necesitas administrar todo un equipo a distancia o trabajar en macOS, Remote Desktop Commander cubre más. ManoSegura gana en lo contrario: que la IA **no pueda** salirse de la ventana y el nivel que tú autorizaste.
+Honesto: si necesitas administrar todo un equipo a distancia de forma permanente o trabajar en macOS, Remote Desktop Commander cubre más. ManoSegura ahora también puede controlar todo y elevar privilegio, pero solo cuando tú lo activas, con caducidad, confirmación expresa en lo destructivo y pánico instantáneo; por defecto la IA **no puede** salirse de la ventana y el nivel que autorizaste.
 
 ### Instalación y uso
 1. Descomprime el zip (p. ej. `D:\Tools\ManoSegura`).
@@ -104,7 +114,7 @@ mano batch examples\steps.example.json
 `--dry-run` simula sin tocar nada. Códigos de salida: `0` OK, `2` rechazado, `3` cancelado por ti.
 
 ### Prueba exacta en tu Windows («Sin verificar» hasta hacerla)
-1. `powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Logica.ps1` → debe decir `45/45 tests OK` (sin ningún FALLO).
+1. `powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Logica.ps1` → debe decir `94/94 tests OK` (sin ningún FALLO).
 2. `.\ManoSegura.ps1 monitors` y `list-windows` con tu monitor objetivo en `config.json`.
 3. Abre el Bloc de notas en ese monitor: `focus Notepad`, `screenshot` (mira `shots\latest.png`), `paste "prueba"`, `key enter`, `move 200 140`, `drag 50 50 200 120`.
 4. `console "git --version"` (permitir) y `check-console "shutdown /s"` (debe decir BLOQUEADO sin ejecutar nada).
@@ -112,10 +122,12 @@ mano batch examples\steps.example.json
 6. Revisa `logs\auditoria.jsonl`: cada acción con su hora y resultado.
 7. 2.1: `panel` (estado, vista previa y botones), `screenshot eco` dos veces seguidas sin tocar nada (la segunda debe decir `sin_cambios`), `tree`, `click-name` con un botón visible, `batch examples\steps-eco.example.json --compact`, y Pausar desde el panel (toda orden debe rechazarse hasta Reanudar).
 8. 2.2 Windows: con dos monitores, `monitors`, `monitor 1`, `focus` una ventana de ese monitor, `move 100 100` y `click 200 140`: la mano con ojos debe seguir desde arriba sin tapar el punto, tu ratón debe quedarse donde estaba, y el otro monitor sin cartel ni mano. Mueve la ventana al otro monitor y comprueba la pausa. `mano off` y `mano on`.
-9. 2.2 Linux/TitanOS («Sin verificar en Hyprland real»): `python3 linux/tests/test_logica.py` (30/30), `python3 linux/manosegura.py monitors`, `monitor <n>`, abre una app en ese monitor, `focus <titulo>`, `screenshot eco`, `move 100 100`, `click 200 140`, `console "git --version"`, `check-console "rm -rf /"` (BLOQUEADO), `pause`/`resume`/`panic`/`enable`. Requisitos: `grim`, `ydotool`+daemon con `/dev/uinput`, `zenity`, `python-gobject`+`gtk3` para la mano; reglas Hyprland sugeridas en `linux/mano_overlay.py`.
+9. 2.4 Windows: `check-console "sudo ls"` (BLOQUEADO sin administrador), `total on` (confirma el aviso; `open notepad` debe abrir el Bloc de notas; `total off`), `admin on` (debe salir el aviso **UAC de Windows**; recházalo una vez y comprueba que sigue en modo normal, acéptalo y comprueba el indicador «ADMINISTRADOR» y `status`), `check-console "shutdown /s"` (CONFIRMAR, sin ejecutar) y `Ctrl+Alt+P` (apaga también total y administrador).
+10. 2.4 Linux/TitanOS: `python3 linux/manosegura.py check-console "sudo ls"` (BLOQUEADO), `total on` + `open firefox` + `total off`, `admin on` (debe salir el **aviso de contraseña del sistema** pkexec/sudo; escribe tú la contraseña ahí, nunca en ManoSegura), `console "sudo ls"` dentro del modo, `admin off`, `panic` (apaga los modos).
+11. 2.2 Linux/TitanOS («Sin verificar en Hyprland real»): `python3 linux/tests/test_logica.py` (56/56), `python3 linux/manosegura.py monitors`, `monitor <n>`, abre una app en ese monitor, `focus <titulo>`, `screenshot eco`, `move 100 100`, `click 200 140`, `console "git --version"`, `check-console "rm -rf /"` (BLOQUEADO), `pause`/`resume`/`panic`/`enable`. Requisitos: `grim`, `ydotool`+daemon con `/dev/uinput`, `zenity`, `python-gobject`+`gtk3` para la mano; reglas Hyprland sugeridas en `linux/mano_overlay.py`.
 
 ### Límites honestos
-- Windows y Linux; sin acceso a archivos ni procesos fuera de la consola con lista blanca. En Wayland no hay árbol de elementos fiable (`click-name` solo Windows) y la restauración de tu cursor tras el clic no está garantizada.
+- Windows y Linux; por defecto sin acceso a archivos ni procesos fuera de la consola con lista blanca. En control total/administrador el alcance crece a todo el equipo con privilegio: actívalos solo mientras los necesites. En Wayland no hay árbol de elementos fiable (`click-name` solo Windows) y la restauración de tu cursor tras el clic no está garantizada.
 - La consola ejecuta PowerShell con tu usuario: la lista blanca reduce el riesgo, no lo elimina; no añadas comandos que no entiendas.
 - El cartel indicador y el diálogo de permiso son visibles para quien mire tu pantalla; las capturas pueden contener lo que se vea en la ventana autorizada (usa `OcultarZonas`).
 - Sin verificar en Windows ni en Hyprland real: foco, arrastre, mano/ojos overlay, multimonitor, pánico y consola hasta completar las pruebas exactas.

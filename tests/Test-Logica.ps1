@@ -1,4 +1,4 @@
-# Tests de la logica pura de ManoSegura 2.3 (sin tocar ventanas ni ejecutar comandos).
+# Tests de la logica pura de ManoSegura 2.4 (sin tocar ventanas ni ejecutar comandos).
 # Uso en Windows:  powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Logica.ps1
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'ManoSegura.Logica.ps1')
@@ -115,6 +115,22 @@ Comprobar 'estado desconocido gris' ((Get-EstadoVisual 'loquesea').Color -eq 'gr
 Comprobar 'icono consola' ((Get-IconoAccion 'console') -eq '▸_')
 Comprobar 'icono captura ojos' ((Get-IconoAccion 'screenshot') -eq '👀')
 Comprobar 'paleta acento' ((Get-PaletaManoSegura).Acento -eq '#3DDC97')
+
+# 2.4: control total + administrador
+Comprobar 'modo sin fecha apagado' (-not (Test-ModoActivo $null (Get-Date)))
+Comprobar 'modo vigente' (Test-ModoActivo ((Get-Date).AddMinutes(5).ToString('o')) (Get-Date))
+Comprobar 'modo caducado' (-not (Test-ModoActivo ((Get-Date).AddMinutes(-5).ToString('o')) (Get-Date)))
+Comprobar 'open exige total' ($null -ne (Test-AmbitoPermite 'open' $false))
+Comprobar 'open con total' ($null -eq (Test-AmbitoPermite 'open' $true))
+Comprobar 'sudo sin admin bloqueado' ((Test-ClasificarConsola 'sudo ls' @() @() $false $false).Clase -eq 'bloqueado')
+Comprobar 'sudo con admin permitido' ((Test-ClasificarConsola 'sudo ls' @() @() $true $false).Clase -eq 'permitido')
+Comprobar 'admin amplia lista' ((Test-ClasificarConsola 'dism /online' @() @() $true $false).Clase -eq 'permitido')
+Comprobar 'dism sin admin/total bloqueado' ((Test-ClasificarConsola 'dism /online' @() @() $false $false).Clase -eq 'bloqueado')
+Comprobar 'del destructivo confirmar' ((Test-ClasificarConsola 'del fichero.txt' @() @() $false $false).Clase -eq 'confirmar')
+Comprobar 'format catastrofico siempre' ((Test-ClasificarConsola 'format c:' @() @() $true $true).Clase -eq 'bloqueado')
+Comprobar 'shutdown confirmar no auto' ((Test-ClasificarConsola 'shutdown /s' @() @() $false $false).Clase -eq 'confirmar')
+Comprobar 'paso open valido' ($null -eq (Test-PasoValido ([pscustomobject]@{ Cmd='open'; Args=@('notepad') })))
+Comprobar 'open nivel control' ((Get-NivelComando 'open') -eq 'control')
 
 Write-Output ""
 Write-Output "$($script:total - $script:fallos)/$($script:total) tests OK"

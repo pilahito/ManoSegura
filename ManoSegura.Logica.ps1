@@ -1,9 +1,9 @@
-# ManoSegura 2.2 - logica pura (sin Windows Forms ni Win32): validacion de pasos,
+# ManoSegura 2.4 - logica pura (sin Windows Forms ni Win32): validacion de pasos,
 # limites de coordenadas, niveles de consentimiento y lista de comandos de consola.
 # Se carga con dot-source desde ManoSegura.ps1 y desde tests\Test-Logica.ps1.
 
 $script:ManoNiveles = @{ 'ver' = 1; 'control' = 2; 'consola' = 3 }
-$script:ManoComandosPaso = @('focus','screenshot','click','move','drag','type','paste','key','scroll','wait','console','tree','click-name','click-eco','move-eco','monitor')
+$script:ManoComandosPaso = @('focus','screenshot','click','move','drag','type','paste','key','scroll','wait','console','tree','click-name','click-eco','move-eco','monitor','open')
 
 # Comandos de consola permitidos por defecto (solo el primer token; configurable).
 $script:ManoConsolaDefecto = @(
@@ -40,7 +40,7 @@ function Get-NivelComando([string]$cmd) {
     'status' { return 'ver' }
     'console' { return 'consola' }
     'monitor' { return 'control' }
-    { $_ -in 'focus','click','move','drag','type','paste','key','scroll','click-name','click-eco','move-eco' } { return 'control' }
+    { $_ -in 'focus','click','move','drag','type','paste','key','scroll','click-name','click-eco','move-eco','open' } { return 'control' }
     default { return '' }
   }
 }
@@ -85,6 +85,7 @@ function Test-PasoValido($paso) {
     'tree'       { }
     'monitor'    { if ($a.Count -lt 1 -or -not "$($a[0])") { return 'monitor necesita numero, nombre o ventana' } }
     'click-name' { if (-not ($a -join ' ')) { return 'click-name necesita el nombre del elemento' } }
+    'open'       { if (-not ($a -join ' ')) { return 'open necesita la aplicacion (solo en modo control total)' } }
     { $_ -in 'click-eco','move-eco' } { if ($a.Count -lt 2 -or -not (Test-Entero $a[0]) -or -not (Test-Entero $a[1])) { return "$c necesita x y enteros (coordenadas de la captura eco)" } }
   }
   return $null
@@ -166,7 +167,7 @@ function Test-LoteValido($steps) {
 # Respuesta compacta de una linea para la IA: sin verborrea, solo lo util.
 function New-RespuestaCompacta([hashtable]$datos) {
   $o = [ordered]@{}
-  foreach ($k in @('ok','cmd','n','sin_cambios','ruta','w','h','orig_w','orig_h','escala','bytes','ahorro_pct','monitor','gesto','mano','error','resultados')) {
+  foreach ($k in @('ok','cmd','n','sin_cambios','ruta','w','h','orig_w','orig_h','escala','bytes','ahorro_pct','monitor','gesto','mano','ambito','admin','total','error','resultados')) {
     if ($datos.ContainsKey($k) -and $null -ne $datos[$k]) { $o[$k] = $datos[$k] }
   }
   return ($o | ConvertTo-Json -Compress -Depth 4)
@@ -263,4 +264,74 @@ function Get-PaletaManoSegura {
     Fondo='#0E131A'; Tarjeta='#18212D'; Borde='#263445'; Acento='#3DDC97'
     Texto='#EBF0F5'; Suave='#96A3B2'; Verde='#3DDC97'; Ambar='#FFC440'
     Rojo='#EB5050'; Gris='#7A8794' }
+}
+
+# ---------- 2.4: control total + administrador (solo los activa el dueno) ----------
+# Ambitos: 'ventana' (confinado, por defecto) y 'total' (todo el equipo, opt-in
+# del dueno con caducidad). Administrador es ortogonal: privilegio via UAC en
+# Windows o pkexec/sudo en Linux; la contrasena la escribe SIEMPRE el usuario
+# en el aviso del sistema, ManoSegura nunca la ve ni la guarda.
+$script:ManoConsolaAdminDefecto = @(
+  'systemctl','journalctl','pacman','apt','dnf','ip','ss','lsblk','blkid','mount','umount',
+  'modprobe','sysctl','service','sc','netsh','dism','sfc','chkdsk','defrag',
+  'get-eventlog','get-disk','get-volume','get-netadapter')
+$script:ManoConsolaCatastrofico = @(
+  '(?i)\bformat\s+[a-z]:', '(?i)\bmkfs\b', '(?i)\bdd\s+if=', '(?i)\bdiskpart\b',
+  '(?i)vssadmin\s+delete', '(?i)\bbcdedit\b', '(?i)disable.*defender', '(?i)\bcipher\s+/w')
+$script:ManoConsolaConfirmar = @(
+  '(?i)\brm\b', '(?i)\bdel\b', '(?i)remove-item', '(?i)\brmdir\b', '(?i)\bshutdown\b',
+  '(?i)\breboot\b', '(?i)\bpoweroff\b', '(?i)restart-computer', '(?i)stop-computer',
+  '(?i)systemctl\s+(stop|disable|mask|poweroff|reboot|halt)', '(?i)\bkill\b',
+  '(?i)stop-process', '(?i)taskkill', '(?i)\breg\s+(delete|add)', '(?i)net\s+user',
+  '(?i)\bchmod\b', '(?i)\bchown\b', '(?i)pacman\s+-R', '(?i)apt\s+(remove|purge)',
+  '(?i)set-executionpolicy', '(?i)takeown\b', '(?i)icacls\b')
+
+function Test-ModoActivo($hasta, [datetime]$ahora) {
+  if (-not $hasta) { return $false }
+  try { return ([datetime]::Parse("$hasta") -gt $ahora) } catch { return $false }
+}
+# Que exige cada comando segun el ambito. $null = vale; texto = motivo.
+function Test-AmbitoPermite([string]$cmd, [bool]$totalActivo) {
+  if ("$cmd".ToLower() -eq 'open' -and -not $totalActivo) {
+    return 'Abrir aplicaciones exige el modo CONTROL TOTAL activado por el dueno (total on).' }
+  return $null
+}
+# Clasifica un comando de consola: @{ Clase=permitido|confirmar|bloqueado; Motivo; Sudo; Comando }
+function Test-ClasificarConsola([string]$comando, [string[]]$permitidos, [string[]]$permitidosAdmin,
+                                [bool]$adminActivo, [bool]$totalActivo) {
+  $cmd = "$comando".Trim()
+  if (-not $cmd) { return [pscustomobject]@{ Clase='bloqueado'; Motivo='Comando vacio'; Sudo=$false; Comando=$cmd } }
+  if ($cmd -match '[`$]') { return [pscustomobject]@{ Clase='bloqueado'; Motivo='Bloqueado: contiene ` o $ (expansion no permitida)'; Sudo=$false; Comando=$cmd } }
+  $sudo = $false
+  if ($cmd -match '^(?i)(sudo|pkexec)\s+(.*)$') {
+    if (-not $adminActivo) {
+      return [pscustomobject]@{ Clase='bloqueado'; Sudo=$true; Comando=$cmd
+        Motivo='sudo exige el modo ADMINISTRADOR activado por el dueno (admin on: aviso del sistema, el escribe su contrasena).' } }
+    $sudo = $true; $cmd = $Matches[2].Trim()
+  }
+  foreach ($patron in $script:ManoConsolaCatastrofico) {
+    if ($cmd -match $patron) {
+      return [pscustomobject]@{ Clase='bloqueado'; Sudo=$sudo; Comando=$cmd
+        Motivo="Bloqueado siempre (catastrofico, ni con administrador): $comando" } } }
+  if ($cmd -match '[;&|]') {
+    $clase = 'permitido'
+    foreach ($parte in ($cmd -split '[;&|]+')) {
+      $p = $parte.Trim(); if (-not $p) { continue }
+      $r = Test-ClasificarConsola $p $permitidos $permitidosAdmin $adminActivo $totalActivo
+      if ($r.Clase -eq 'bloqueado') { return $r }
+      if ($r.Clase -eq 'confirmar') { $clase = 'confirmar' } }
+    return [pscustomobject]@{ Clase=$clase; Motivo=$null; Sudo=$sudo; Comando=$cmd } }
+  foreach ($patron in $script:ManoConsolaConfirmar) {
+    if ($cmd -match $patron) {
+      return [pscustomobject]@{ Clase='confirmar'; Sudo=$sudo; Comando=$cmd
+        Motivo='Comando destructivo: confirmacion expresa del dueno, accion a accion.' } } }
+  $primero = (($cmd -split '\s+')[0]).ToLower() -replace '\.exe$',''
+  $lista = if ($permitidos -and $permitidos.Count) { @($permitidos | ForEach-Object { "$_".ToLower() }) } else { @($script:ManoConsolaDefecto) }
+  if ($adminActivo -or $totalActivo) {
+    $extra = if ($permitidosAdmin -and $permitidosAdmin.Count) { @($permitidosAdmin | ForEach-Object { "$_".ToLower() }) } else { @($script:ManoConsolaAdminDefecto) }
+    $lista = $lista + $extra }
+  if ($primero -notin $lista) {
+    return [pscustomobject]@{ Clase='bloqueado'; Sudo=$sudo; Comando=$cmd
+      Motivo="Comando no esta en la lista blanca: '$primero'. Anadelo en config.json (ConsolaPermitidos / ConsolaPermitidosAdmin)." } }
+  return [pscustomobject]@{ Clase='permitido'; Motivo=$null; Sudo=$sudo; Comando=$cmd }
 }

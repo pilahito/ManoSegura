@@ -1,10 +1,11 @@
-# ManoSegura 2.3.0 - "mano remota" segura para UNA ventana en UN monitor (Windows, PowerShell 5.1+).
+# ManoSegura 2.4.0 - "mano remota" segura: UNA ventana en UN monitor por defecto;
+# control total y administrador solo si el dueno los activa (UAC, con caducidad).
 # Raton, teclado, captura de pantalla y consola autorizada, siempre con permiso del usuario.
 # Sin descargas, sin admin, sin nube ni cuentas. Panico: Ctrl+Alt+P corta todo y desactiva.
 # Copyright (c) 2026 pilahito - ManoSegura Source-Available License v1.0. Ver LICENSE.
 param([Parameter(Position=0)][string]$Cmd = 'help', [Parameter(Position=1, ValueFromRemainingArguments=$true)][string[]]$Rest)
 $ErrorActionPreference = 'Stop'
-$Version = '2.3.0'
+$Version = '2.4.0'
 $Root  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Self  = $MyInvocation.MyCommand.Path
 . (Join-Path $Root 'ManoSegura.Logica.ps1')
@@ -47,6 +48,9 @@ $Cfg = [ordered]@{
   ManoOpacidad = 0.92            # opacidad de la mano (0.2-1.0)
   RestaurarRaton = $true         # devolver tu raton a su sitio tras cada clic/arrastre de la IA
   OjosIA = $true                 # ojos junto a la mano: pupilas hacia donde mira la IA
+  TotalMinutos = 30              # caducidad del modo control total (lo activa el dueno)
+  AdminMinutos = 15              # caducidad del modo administrador (UAC, lo activa el dueno)
+  ConsolaPermitidosAdmin = @()   # lista blanca extra en modo total/administrador
 }
 if (Test-Path $ConfigFile) {
   $j = Get-Content $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -62,6 +66,7 @@ $TargetFile = Join-Path $State 'target.txt'; $TokenFile = Join-Path $State 'toke
 $IndicadorFlag = Join-Path $State 'indicador.flag'; $PausedFlag = Join-Path $State 'paused.flag'
 $LastShotFile = Join-Path $State 'last-shot.json'; $AhorroFile = Join-Path $State 'ahorro.json'
 $MonitorFile = Join-Path $State 'monitor.txt'; $ManoFile = Join-Path $State 'mano.json'; $ManoOffFlag = Join-Path $State 'mano-off.flag'
+$ModosFile = Join-Path $State 'modos.json'  # control total / administrador (solo el dueno, con caducidad)
 $LogFile = Join-Path $Logs 'manosegura.log'; $AuditFile = Join-Path $Logs 'auditoria.jsonl'
 
 # ---------- reglas duras (no se desactivan con config ni confianza) ----------
@@ -110,9 +115,24 @@ public delegate bool EnumProc(IntPtr h, IntPtr p);
 
 class ManoError : System.Exception { [int]$Code; ManoError([string]$m, [int]$c) : base($m) { $this.Code = $c } }
 function Log($m) { try { Add-Content -Path $LogFile -Encoding UTF8 -Value ("{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}" -f (Get-Date), $PID, $m) } catch {} }
+function Get-Modos {
+  if (Test-Path $ModosFile) { try { return (Get-Content $ModosFile -Raw -Encoding UTF8 | ConvertFrom-Json) } catch {} }
+  return $null }
+function Test-TotalActivo { $m = Get-Modos; return ($m -and (Test-ModoActivo $m.total_hasta (Get-Date))) }
+function Test-AdminActivo { $m = Get-Modos; return ($m -and (Test-ModoActivo $m.admin_hasta (Get-Date))) }
+function Set-Modos($totalHasta, $adminHasta) {
+  $m = Get-Modos
+  $o = [ordered]@{ total_hasta = if ($null -ne $totalHasta) { $totalHasta } elseif ($m) { $m.total_hasta } else { $null }
+                   admin_hasta = if ($null -ne $adminHasta) { $adminHasta } elseif ($m) { $m.admin_hasta } else { $null } }
+  $o | ConvertTo-Json | Set-Content $ModosFile -Encoding UTF8 }
+function Test-Elevado {
+  $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+  return ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 function Audit([string]$nivel, [string]$accion, [string]$detalle, [string]$resultado) {
   try {
-    $o = [ordered]@{ hora = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'); nivel = $nivel; accion = $accion; detalle = $detalle; resultado = $resultado }
+    $o = [ordered]@{ hora = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'); nivel = $nivel
+      ambito = $(if (Test-TotalActivo) { 'total' } else { 'ventana' }); admin = [bool](Test-AdminActivo)
+      accion = $accion; detalle = $detalle; resultado = $resultado }
     Add-Content -Path $AuditFile -Encoding UTF8 -Value ($o | ConvertTo-Json -Compress)
   } catch {}
 }
@@ -199,7 +219,9 @@ function Get-Target {
 }
 function Assert-Allowed($h) { $t = Get-Title $h; if ($t -match $BlockedRegex) { Fail "Ventana PROHIBIDA por reglas de seguridad (login/contrasena, Gmail, X, pagos): '$t'" }; $t }
 function Assert-OnMonitor($h) {
-  $r = Get-Rect $h; $m = Get-TargetMonitor
+  $r = Get-Rect $h
+  if (Test-TotalActivo) { return $r }  # control total del dueno: cualquier ventana/monitor
+  $m = Get-TargetMonitor
   if (-not (Test-RectEnMonitor $r $m.Bounds)) {
     # La ventana salio del monitor de trabajo: pausa y confirmacion antes de seguir en otra pantalla.
     Set-Content $PausedFlag (Get-Date).ToString('o'); Set-Mano 'espera' ($m.Bounds.Left + 90) ($m.Bounds.Top + 90) $true
@@ -458,9 +480,15 @@ function Find-ElementoPorNombre($h, $r, [string]$texto) {
 # ---------- consola autorizada (lista blanca, consentimiento, salida registrada) ----------
 function Do-Console([string]$comando) {
   Assert-Enabled; Assert-Token; Ensure-Panic
-  $motivo = Test-ComandoConsola $comando @($Cfg.ConsolaPermitidos)
-  if ($motivo) { Fail $motivo }
-  if (-not $script:BatchApproved) {
+  $cl = Test-ClasificarConsola $comando @($Cfg.ConsolaPermitidos) @($Cfg.ConsolaPermitidosAdmin) (Test-AdminActivo) (Test-TotalActivo)
+  if ($cl.Clase -eq 'bloqueado') { Fail $cl.Motivo }
+  if ($cl.Sudo -and -not (Test-Elevado)) {
+    Fail 'Modo administrador activo pero este proceso no esta elevado. Abre el panel elevado con: admin on (aviso UAC del sistema) y trabaja desde ahi.' }
+  $comando = $cl.Comando
+  if ($cl.Clase -eq 'confirmar') {
+    # Destructivo: confirmacion expresa del dueno, accion a accion (sin sesion ni lote).
+    if (-not (Confirm-Action "COMANDO DESTRUCTIVO. Confirmas ejecutarlo?`r`n$comando" 'consola' -NoTrust)) { Cancelled "console $comando" }
+  } elseif (-not $script:BatchApproved) {
     if (-not (Confirm-Action "Ejecutar en consola autorizada:`r`n$comando" 'consola')) { Cancelled "console $comando" }
   }
   Assert-Enabled
@@ -680,6 +708,20 @@ function Do-Action([string]$c, [string[]]$a) {
       if ($Compact) { return New-RespuestaCompacta @{ ok = $true; cmd = 'monitor'; monitor = $idx; mano = (Test-ManoActiva) } }
       return "OK monitor de trabajo: [$idx] $($mon.DeviceName) $($mon.Bounds). Los demas monitores quedan libres."
     }
+    'open' {
+      Assert-Enabled; Assert-Token; $app = ($a -join ' ')
+      $motivo = Test-AmbitoPermite 'open' (Test-TotalActivo); if ($motivo) { Fail $motivo }
+      if ($app -match '[;&|`$<>]') { Fail 'open: nombre de aplicacion sin metacaracteres de shell.' }
+      if (-not $script:BatchApproved) {
+        if (-not (Confirm-Action "Abrir aplicacion (control total):`r`n$app" 'control')) { Cancelled "open $app" } }
+      Assert-Enabled
+      if ($DryRun) { return "[dry-run] abriria la aplicacion: $app" }
+      $partes = $app -split '\s+'; $exe = $partes[0]
+      $resto = if ($partes.Count -gt 1) { @($partes | Select-Object -Skip 1) } else { @() }
+      if ($resto.Count) { Start-Process $exe -ArgumentList $resto | Out-Null } else { Start-Process $exe | Out-Null }
+      Audit 'control' 'open' $app 'hecho'
+      return "OK abierta: $app"
+    }
     'console' { return Do-Console ($a -join ' ') }
     'wait' { $ms = if ($a.Count) { [int]$a[0] } else { 300 }; if ($ms -gt 10000) { $ms = 10000 }; if (-not $DryRun) { Start-Sleep -Milliseconds $ms }; return "OK espera $ms ms" }
     default { Fail "Comando desconocido: $c" }
@@ -725,7 +767,7 @@ public class MsHot2 : System.Windows.Forms.NativeWindow { public event System.Ev
     $f.Size = New-Object Drawing.Size(430, 34); $f.BackColor = [Drawing.Color]::FromArgb(160, 20, 20)
     $f.Location = New-Object Drawing.Point(($a.Bounds.Left + 20), ($a.Bounds.Top + 16))
     $lbl = New-Object Windows.Forms.Label
-    $lbl.Text = 'ManoSegura: CONTROL ACTIVO  (Ctrl+Alt+P = panico)'; $lbl.ForeColor = [Drawing.Color]::White
+    $lbl.Text = 'ManoSegura: CONTROL ACTIVO' + $(if (Test-AdminActivo) { ' - ADMINISTRADOR' } elseif (Test-TotalActivo) { ' - CONTROL TOTAL' } else { '' }) + '  (Ctrl+Alt+P = panico)'; $lbl.ForeColor = [Drawing.Color]::White
     $lbl.Font = New-Object Drawing.Font('Segoe UI', 10, [Drawing.FontStyle]::Bold); $lbl.Dock = 'Fill'; $lbl.TextAlign = 'MiddleCenter'
     $f.Controls.Add($lbl)
     $tm = New-Object Windows.Forms.Timer; $tm.Interval = 1000
@@ -884,6 +926,7 @@ public class MsManoForm : System.Windows.Forms.Form {
     "Nivel maximo: $($Cfg.NivelMaximo)  SoloLectura: $($Cfg.SoloLectura)  RequerirToken: $($Cfg.RequerirToken)"
     "Sesion de confianza: $(if ($t) { "nivel $($t.nivel) hasta $($t.hasta)" } else { 'ninguna' })"
     "Monitor de trabajo: [$(Get-MonitorIndex $tm)] $($tm.DeviceName) $($tm.Bounds) (los demas libres)"; "Mano guante: $(Test-ManoActiva)"; "Capturas: $Shots"
+    "Control total: $(Test-TotalActivo)  Administrador: $(Test-AdminActivo)  Elevado: $(Test-Elevado) (solo los activa el dueno: total on / admin on)"
     "Objetivo: $(if (Test-Path $TargetFile) { $h=[IntPtr][int64](Get-Content $TargetFile -Raw).Trim(); "$h  $(Get-Title $h)" } else { '(ninguno)' })"
     $m = $null; "Panico escuchando: $([Threading.Mutex]::TryOpenExisting('Local\ManoSeguraPanic',[ref]$m))" }
   'start-panic' { Ensure-Panic; 'Escucha de panico (Ctrl+Alt+P) activa.' }
@@ -904,9 +947,11 @@ public class MsManoForm : System.Windows.Forms.Form {
     foreach ($s in $steps) {
       $n = Assert-Nivel $s.Cmd
       if ($s.Cmd -eq 'console') {
-        $motivo = Test-ComandoConsola ($s.Args -join ' ') @($Cfg.ConsolaPermitidos)
-        if ($motivo) { Fail "Paso de consola rechazado antes de pedir permiso: $motivo" }
+        $cl = Test-ClasificarConsola ($s.Args -join ' ') @($Cfg.ConsolaPermitidos) @($Cfg.ConsolaPermitidosAdmin) (Test-AdminActivo) (Test-TotalActivo)
+        if ($cl.Clase -ne 'permitido') { Fail "Paso de consola rechazado en lote ($($cl.Clase)): $($cl.Motivo) Los destructivos van de uno en uno." }
       }
+      $motivoAmbito = Test-AmbitoPermite $s.Cmd (Test-TotalActivo)
+      if ($motivoAmbito) { Fail $motivoAmbito }
       if ((Get-NivelValor $n) -gt (Get-NivelValor $nivelBatch)) { $nivelBatch = $n }
     }
     $summary = ($steps | ForEach-Object -Begin { $n = 0 } -Process { $n++; "$n. $($_.Cmd) $(Clip ($_.Args -join ' '))" }) -join "`r`n"
@@ -1039,6 +1084,29 @@ public class MsTarjeta : System.Windows.Forms.Panel {
     $chkMano.Checked = (Test-ManoActiva); $chkMano.ForeColor = $texto
     $chkMano.Add_CheckedChanged({ if ($chkMano.Checked) { Remove-Item $ManoOffFlag -ErrorAction SilentlyContinue; Ensure-Mano }
       else { Set-Content $ManoOffFlag (Get-Date).ToString('o'); Hide-Mano } })
+    # 2.4: interruptores del dueno - control total y administrador (UAC).
+    # Activarlos pasa por el mismo aviso que los comandos total/admin on:
+    # confirmacion expresa y, en administrador, el aviso UAC del sistema.
+    # La contrasena la escribe el usuario en el aviso de Windows, nunca aqui.
+    $chkTotal = New-Object Windows.Forms.CheckBox; $chkTotal.Text = '🌐 Control total / Full control'
+    $chkTotal.Location = '24,540'; $chkTotal.Size = '280,26'; $chkTotal.Anchor = 'Bottom,Left'
+    $chkTotal.Checked = (Test-TotalActivo); $chkTotal.ForeColor = $texto
+    $chkTotal.Add_CheckedChanged({
+      if ($chkTotal.Checked -and -not (Test-TotalActivo)) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Self total on | Out-Null
+        $chkTotal.Checked = (Test-TotalActivo) }
+      elseif (-not $chkTotal.Checked -and (Test-TotalActivo)) { Set-Modos '' $null; Audit 'control' 'total-off' 'panel' 'apagado' } })
+    $chkAdmin = New-Object Windows.Forms.CheckBox; $chkAdmin.Text = '🛡 Administrador / Administrator (UAC)'
+    $chkAdmin.Location = '316,540'; $chkAdmin.Size = '330,26'; $chkAdmin.Anchor = 'Bottom,Left'
+    $chkAdmin.Checked = (Test-AdminActivo); $chkAdmin.ForeColor = $texto
+    $chkAdmin.Add_CheckedChanged({
+      if ($chkAdmin.Checked -and -not (Test-AdminActivo)) {
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Self admin on | Out-Null
+        $chkAdmin.Checked = (Test-AdminActivo) }
+      elseif (-not $chkAdmin.Checked -and (Test-AdminActivo)) { Set-Modos $null ''; Audit 'consola' 'admin-off' 'panel' 'apagado' } })
+    $lblModos = New-Object Windows.Forms.Label
+    $lblModos.Location = '660,544'; $lblModos.Size = '320,22'; $lblModos.Anchor = 'Bottom,Left'
+    $lblModos.ForeColor = $suave; $lblModos.Font = $fSub
 
     # Botones principales: grandes, semanticos, con confirmacion en lo peligroso
     function New-BotonPanel([string]$txt, [int]$x, $color, $accion) {
@@ -1053,7 +1121,7 @@ public class MsTarjeta : System.Windows.Forms.Panel {
     $btnPanico = New-BotonPanel '⛔ PANICO / PANIC' 260 (C $pal.Rojo) {
       $r = [Windows.Forms.MessageBox]::Show("Desactivar ManoSegura al instante y cancelar todo?`nDisable ManoSegura immediately and cancel everything?",
         'ManoSegura - PANICO', 'YesNo', 'Warning', 'Button2')
-      if ($r -eq 'Yes') { Set-Content $DisabledFlag (Get-Date).ToString('o'); Remove-Item $TrustFile -ErrorAction SilentlyContinue
+      if ($r -eq 'Yes') { Set-Content $DisabledFlag (Get-Date).ToString('o'); Remove-Item $TrustFile -ErrorAction SilentlyContinue; Remove-Item $ModosFile -ErrorAction SilentlyContinue
         Stop-Indicador; Hide-Mano; Log 'PANICO desde el panel'; Audit '' 'panico' 'panel' 'desactivada' } }
     $btnSesion = New-BotonPanel 'Cerrar sesion / End session' 496 (C '#A0BEDC') {
       $r = [Windows.Forms.MessageBox]::Show("Cerrar la sesion de confianza? La IA volvera a pedir permiso por accion.`nEnd the trust session? The AI will ask permission per action again.",
@@ -1068,7 +1136,7 @@ public class MsTarjeta : System.Windows.Forms.Panel {
 
     $f.Controls.AddRange(@($titulo,$lema,$pastilla,$cMonitor.Card,$cVentana.Card,$cSesion.Card,
       $cMano.Card,$cAhorro.Card,$cardVista,$regLbl,$registro,$monLbl,$monSel,$btnMonitor,$chkMano,
-      $btnPausa,$btnPanico,$btnSesion,$btnReactivar,$pie))
+      $btnPausa,$btnPanico,$btnSesion,$btnReactivar,$chkTotal,$chkAdmin,$lblModos,$pie))
     $f.AcceptButton = $btnPausa
 
     $tm = New-Object Windows.Forms.Timer; $tm.Interval = 1000
@@ -1083,7 +1151,9 @@ public class MsTarjeta : System.Windows.Forms.Panel {
       $cMonitor.Detalle.Text = "$($tm2.Bounds.Width)x$($tm2.Bounds.Height) - el otro monitor queda libre"
       $cVentana.Valor.Text = $obj
       $cVentana.Detalle.Text = 'Solo esta ventana recibe acciones'
-      $cSesion.Valor.Text = "Nivel maximo: $($Cfg.NivelMaximo)"
+      $cSesion.Valor.Text = "Nivel maximo: $($Cfg.NivelMaximo)$(if (Test-AdminActivo) { ' - ADMINISTRADOR' } elseif (Test-TotalActivo) { ' - CONTROL TOTAL' })"
+      $chkTotal.Checked = (Test-TotalActivo); $chkAdmin.Checked = (Test-AdminActivo)
+      $lblModos.Text = "Total: $(Test-TotalActivo) · Admin: $(Test-AdminActivo) · Elevado: $(Test-Elevado)" 
       $cSesion.Detalle.Text = if ($t) { "Sesion nivel $($t.nivel) hasta $($t.hasta)" } else { 'Sin sesion: permiso por accion' }
       $mirando = 'Sin mirar ahora'
       if (Test-Path $ManoFile) { try { $mo = Get-Content $ManoFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -1112,11 +1182,49 @@ public class MsTarjeta : System.Windows.Forms.Panel {
   'enable' {
     if (-not (Test-Path $DisabledFlag)) { 'Ya estaba activada.'; break }
     Remove-Item $DisabledFlag; if (Confirm-Action 'REACTIVAR ManoSegura despues del boton de panico' 'control' -NoTrust) { 'Reactivada.' } else { Set-Content $DisabledFlag (Get-Date).ToString('o'); 'Sigue desactivada.' } }
-  'disable' { Set-Content $DisabledFlag (Get-Date).ToString('o'); Remove-Item $TrustFile -ErrorAction SilentlyContinue; Stop-Indicador; Log 'Desactivada por comando'; 'Desactivada.' }
+  'disable' { Set-Content $DisabledFlag (Get-Date).ToString('o'); Remove-Item $TrustFile -ErrorAction SilentlyContinue; Remove-Item $ModosFile -ErrorAction SilentlyContinue; Stop-Indicador; Log 'Desactivada por comando'; 'Desactivada.' }
   'trust-off' { Remove-Item $TrustFile -ErrorAction SilentlyContinue; Stop-Indicador; 'Sesion de confianza desactivada.' }
   'check-title' { $t = $Rest -join ' '; if ($t -match $BlockedRegex) { "BLOQUEADA: $t" } else { "permitida: $t" } }
-  'check-console' { $motivo = Test-ComandoConsola ($Rest -join ' ') @($Cfg.ConsolaPermitidos); if ($motivo) { "BLOQUEADO: $motivo" } else { "permitido: $($Rest -join ' ')" } }
-  { $_ -in 'focus','screenshot','click','move','drag','type','paste','key','scroll','wait','console','tree','click-name','click-eco','move-eco','monitor' } { Do-Action $Cmd $Rest }
+  'check-console' { $cl = Test-ClasificarConsola ($Rest -join ' ') @($Cfg.ConsolaPermitidos) @($Cfg.ConsolaPermitidosAdmin) (Test-AdminActivo) (Test-TotalActivo)
+    "$($cl.Clase.ToUpper()): $($Rest -join ' ')$(if ($cl.Motivo) { " - $($cl.Motivo)" })" }
+  'total' {
+    $que = if ($Rest.Count) { "$($Rest[0])".ToLower() } else { 'status' }
+    switch ($que) {
+      'on' {
+        $minutos = if ($Rest.Count -gt 1 -and "$($Rest[1])" -match '^\d+$') { [int]$Rest[1] } else { [int]$Cfg.TotalMinutos }
+        $aviso = "ACTIVAR CONTROL TOTAL: la IA podra trabajar en cualquier ventana y monitor, abrir aplicaciones y usar consola amplia durante $minutos min. Siguen prohibidos: contrasenas, login y pagos; los destructivos pediran tu confirmacion expresa. Pausa y panico cortan igual."
+        if ($DryRun) { "[dry-run] pediria confirmacion del dueno: $aviso"; '[dry-run] sin esa confirmacion NO hay control total.' }
+        elseif (Confirm-Action $aviso 'control' -NoTrust) {
+          Set-Modos ((Get-Date).AddMinutes($minutos).ToString('o')) $null
+          Audit 'control' 'total-on' "$minutos min" 'activado por el dueno'
+          "CONTROL TOTAL activo $minutos min (apagar: total off; panico lo corta)." }
+        else { Audit 'control' 'total-on' '' 'cancelado'; 'Control total NO activado.' } }
+      'off' { Set-Modos '' $null; Audit 'control' 'total-off' '' 'apagado'; 'Control total apagado: vuelta a una ventana en un monitor.' }
+      default { "Control total: $(Test-TotalActivo) (apagado por defecto; lo activa el dueno con: total on [minutos])" } } }
+  'admin' {
+    $que = if ($Rest.Count) { "$($Rest[0])".ToLower() } else { 'status' }
+    switch ($que) {
+      'on' {
+        $minutos = if ($Rest.Count -gt 1 -and "$($Rest[1])" -match '^\d+$') { [int]$Rest[1] } else { [int]$Cfg.AdminMinutos }
+        if ($DryRun) { '[dry-run] saldria el aviso UAC de Windows para que TU aceptes (y escribas tu contrasena si Windows la pide). ManoSegura nunca la ve ni la guarda.'
+                       '[dry-run] sin ese aviso aceptado NO hay administrador.' }
+        elseif (Test-Elevado) {
+          Set-Modos $null ((Get-Date).AddMinutes($minutos).ToString('o'))
+          Audit 'consola' 'admin-on' "$minutos min" 'ya elevado, activado por el dueno'
+          "ADMINISTRADOR activo $minutos min (este proceso ya esta elevado). Apagar: admin off." }
+        else {
+          # Relanza el panel elevado: Windows muestra el aviso UAC; si el dueno
+          # lo rechaza, Start-Process lanza excepcion y seguimos en modo normal.
+          try {
+            Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',"`"$Self`"",'admin','on',"$minutos") | Out-Null
+            Audit 'consola' 'admin-on' 'UAC aceptado, panel elevado lanzado' 'activado por el dueno'
+            'Aviso UAC aceptado: se abre ManoSegura elevado (ADMINISTRADOR). La contrasena, si Windows la pidio, la escribiste tu en el aviso del sistema.' }
+          catch {
+            Audit 'consola' 'admin-on' '' 'rechazado en el aviso UAC'
+            'Administrador NO activado (aviso UAC rechazado o cancelado). Sigues en modo normal.' } } }
+      'off' { Set-Modos $null ''; Audit 'consola' 'admin-off' '' 'apagado'; 'Administrador apagado: vuelta a modo normal (cierra tambien la ventana elevada).' }
+      default { "Administrador: $(Test-AdminActivo)  Proceso elevado: $(Test-Elevado) (apagado por defecto; lo activa el dueno con: admin on [minutos])" } } }
+  { $_ -in 'focus','screenshot','click','move','drag','type','paste','key','scroll','wait','console','tree','click-name','click-eco','move-eco','monitor','open' } { Do-Action $Cmd $Rest }
   default { @"
 ManoSegura $Version - uso / usage:  powershell -NoProfile -ExecutionPolicy Bypass -File ManoSegura.ps1 <comando> [--dry-run] [--token X]
   panel                               panel frontal local (estado, pausa, panico, registro)
@@ -1145,6 +1253,9 @@ ManoSegura $Version - uso / usage:  powershell -NoProfile -ExecutionPolicy Bypas
   token-new                           genera token local de emparejamiento
   session-end | trust-off             cierra la sesion de confianza
   check-title "titulo"                prueba las reglas de bloqueo
+  total on [min] | total off | total  control total del dueno (todo el equipo, con caducidad)
+  admin on [min] | admin off | admin  administrador via aviso UAC del sistema (con caducidad)
+  open <aplicacion>                   abrir aplicacion (solo en control total)
   disable | enable                    Panico: Ctrl+Alt+P
 Config: config.json (TargetMonitor, NivelMaximo, SoloLectura, SesionMinutos, RequerirToken,
   IndicadorVisible, OcultarZonas, ConsolaPermitidos, ConsolaCarpeta, ExtraBlockedTitles...)

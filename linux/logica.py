@@ -5,7 +5,7 @@ import hashlib, json, re
 
 NIVELES = {"ver": 1, "control": 2, "consola": 3}
 COMANDOS_PASO = ["focus","screenshot","click","move","drag","type","paste","key",
-                 "scroll","wait","console","tree","click-name","click-eco","move-eco","monitor"]
+                 "scroll","wait","console","tree","click-name","click-eco","move-eco","monitor","open"]
 GESTOS = ["abierta","senalar","pellizco","agarrar","rueda","teclado","mirar","espera","oculta"]
 CONSOLA_DEFECTO = """dir echo whoami hostname ipconfig ping ver date time where type findstr
 git dotnet cargo rustc npm npx node python py pip java mvn gradle ls cat pwd id uname
@@ -29,7 +29,7 @@ def nivel_comando(cmd):
     if c in ("screenshot","tree","list-windows","monitors","status"): return "ver"
     if c == "console": return "consola"
     if c in ("focus","click","move","drag","type","paste","key","scroll",
-             "click-name","click-eco","move-eco","monitor"): return "control"
+             "click-name","click-eco","move-eco","monitor","open"): return "control"
     return ""
 def nivel_permitido(exigido, maximo, solo_lectura):
     if not exigido: return True
@@ -109,6 +109,7 @@ def paso_valido(paso):
             return f"screenshot: modo no valido: {a[0]}"
         if a and a[0] == "zoom" and len(a) < 5: return "screenshot zoom necesita x y w h"
     if c == "click-name" and not " ".join(a): return "click-name necesita el nombre del elemento"
+    if c == "open" and not " ".join(a): return "open necesita la aplicacion (solo en modo control total)"
     if c == "monitor" and (not a or not a[0]): return "monitor necesita numero, nombre o ventana"
     return None
 
@@ -145,7 +146,7 @@ def comando_consola(comando, permitidos=None):
 
 def respuesta_compacta(datos):
     claves = ("ok","cmd","n","sin_cambios","ruta","w","h","orig_w","orig_h","escala",
-              "bytes","ahorro_pct","monitor","gesto","mano","error","resultados")
+              "bytes","ahorro_pct","monitor","gesto","mano","ambito","admin","total","error","resultados")
     return json.dumps({k: datos[k] for k in claves if k in datos and datos[k] is not None},
                       ensure_ascii=False, separators=(",", ":"))
 
@@ -178,3 +179,87 @@ def icono_accion(accion):
     if a == "panico": return "⛔"
     if a == "pause": return "❚❚"
     return "·"
+
+# ---------- 2.4: control total + administrador (solo los activa el dueno) ----------
+# Ambitos: "ventana" (confinado, por defecto) y "total" (todo el equipo, opt-in
+# del dueno con caducidad). Administrador es ortogonal: privilegio del SO via
+# UAC (Windows) o pkexec/sudo (Linux); la contrasena la escribe SIEMPRE el
+# usuario en el aviso del sistema, ManoSegura nunca la ve ni la guarda.
+AMBITOS = ("ventana", "total")
+CONSOLA_ADMIN_DEFECTO = """systemctl journalctl pacman apt dnf ip ss lsblk blkid
+mount umount modprobe sysctl service sc netsh dism sfc chkdsk defrag
+get-service get-process get-eventlog get-disk get-volume get-netadapter""".split()
+# Catastroficos: bloqueados SIEMPRE, ni con administrador ni en modo total.
+CONSOLA_CATASTROFICO = [r"(?i)\bformat\s+[a-z]:", r"(?i)\bmkfs\b", r"(?i)\bdd\s+if=",
+  r"(?i)\brm\s+-[a-z]*r[a-z]*f\s+/(\s|$)", r"(?i)\bdiskpart\b", r"(?i)vssadmin\s+delete",
+  r"(?i)\bbcdedit\b", r"(?i)disable.*defender", r"(?i)\bcipher\s+/w"]
+# Destructivos: solo con confirmacion expresa del dueno accion a accion.
+CONSOLA_CONFIRMAR = [r"(?i)\brm\b", r"(?i)\bdel\b", r"(?i)remove-item", r"(?i)\brmdir\b",
+  r"(?i)\bshutdown\b", r"(?i)\breboot\b", r"(?i)\bpoweroff\b", r"(?i)restart-computer",
+  r"(?i)stop-computer", r"(?i)systemctl\s+(stop|disable|mask|poweroff|reboot|halt)",
+  r"(?i)\bkill\b", r"(?i)stop-process", r"(?i)taskkill", r"(?i)\breg\s+(delete|add)",
+  r"(?i)net\s+user", r"(?i)\bchmod\b", r"(?i)\bchown\b", r"(?i)pacman\s+-R",
+  r"(?i)apt\s+(remove|purge)", r"(?i)set-executionpolicy", r"(?i)takeown\b", r"(?i)icacls\b"]
+
+def modo_activo(hasta, ahora):
+    """Un modo (total/admin) solo vale hasta su caducidad; sin fecha = apagado."""
+    try: return float(hasta) > float(ahora)
+    except (TypeError, ValueError): return False
+
+def ambito_permite(cmd, total_activo):
+    """Que exige cada comando segun el ambito. Devuelve None o el motivo."""
+    c = str(cmd).lower()
+    if c == "open" and not total_activo:
+        return "Abrir aplicaciones exige el modo CONTROL TOTAL activado por el dueno (total on)."
+    return None
+
+def clasificar_consola(comando, permitidos=None, permitidos_admin=None,
+                       admin_activo=False, total_activo=False):
+    """Clasifica un comando: {clase: permitido|confirmar|bloqueado, motivo, sudo, comando}.
+    - sudo/pkexec al principio solo si el modo administrador esta activo; el
+      resto se valida contra la lista blanca normal + la de administrador.
+    - Catastroficos bloqueados siempre; destructivos = confirmar expresa.
+    - Sin administrador, sudo esta bloqueado (la IA nunca pide contrasenas)."""
+    cmd = str(comando).strip()
+    if not cmd: return {"clase": "bloqueado", "motivo": "Comando vacio", "sudo": False, "comando": cmd}
+    if "`" in cmd or "$" in cmd:
+        return {"clase": "bloqueado", "motivo": "Bloqueado: contiene ` o $ (expansion no permitida)",
+                "sudo": False, "comando": cmd}
+    sudo = False
+    m = re.match(r"(?i)^(sudo|pkexec)\s+(.*)$", cmd)
+    if m:
+        if not admin_activo:
+            return {"clase": "bloqueado", "sudo": True, "comando": cmd,
+                    "motivo": "sudo exige el modo ADMINISTRADOR activado por el dueno "
+                              "(admin on: sale el aviso del sistema y el escribe su contrasena)."}
+        sudo, cmd = True, m.group(2).strip()
+        if not cmd:
+            return {"clase": "bloqueado", "motivo": "sudo sin comando", "sudo": True, "comando": cmd}
+    for patron in CONSOLA_CATASTROFICO:
+        if re.search(patron, cmd):
+            return {"clase": "bloqueado", "sudo": sudo, "comando": cmd,
+                    "motivo": f"Bloqueado siempre (catastrofico, ni con administrador): {comando}"}
+    if re.search(r"[;&|]", cmd):
+        clase = "permitido"
+        for parte in re.split(r"[;&|]+", cmd):
+            if not parte.strip(): continue
+            r = clasificar_consola(parte, permitidos, permitidos_admin, admin_activo, total_activo)
+            if r["clase"] == "bloqueado": return {**r, "sudo": sudo or r["sudo"]}
+            if r["clase"] == "confirmar": clase = "confirmar"
+        return {"clase": clase, "motivo": None, "sudo": sudo, "comando": cmd}
+    primero = re.sub(r"\.exe$", "", cmd.split()[0].lower())
+    lista = [str(x).lower() for x in permitidos] if permitidos else list(CONSOLA_DEFECTO)
+    if admin_activo or total_activo:
+        extra = [str(x).lower() for x in permitidos_admin] if permitidos_admin else CONSOLA_ADMIN_DEFECTO
+        lista = lista + extra
+    # Los destructivos conocidos no necesitan estar en la lista blanca: pasan a
+    # "confirmar" para que el dueno decida accion a accion (nunca auto).
+    for patron in CONSOLA_CONFIRMAR:
+        if re.search(patron, cmd):
+            return {"clase": "confirmar", "sudo": sudo, "comando": cmd,
+                    "motivo": "Comando destructivo: confirmacion expresa del dueno, accion a accion."}
+    if primero not in lista:
+        return {"clase": "bloqueado", "sudo": sudo, "comando": cmd,
+                "motivo": f"Comando no esta en la lista blanca: '{primero}'. "
+                          "Anadelo en config.json (ConsolaPermitidos / ConsolaPermitidosAdmin)."}
+    return {"clase": "permitido", "motivo": None, "sudo": sudo, "comando": cmd}

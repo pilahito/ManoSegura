@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Panel del dueno de ManoSegura en Linux (GTK3, acabado profesional 2.3).
+"""Panel del dueno de ManoSegura en Linux (GTK3, acabado profesional 2.4).
 
 Mismo sistema de diseno que el panel de Windows: paleta oscura propia,
 tarjetas redondeadas (CSS GTK), estados semanticos verde/ambar/rojo/gris,
@@ -7,7 +7,7 @@ iconos por accion. Lee el estado de ../state y ../logs; los botones escriben
 los mismos flags que los comandos (pause/panic/enable), con confirmacion en
 lo peligroso. Sin PyGObject, manosegura.py degrada al panel de terminal.
 """
-import json
+import json, subprocess, sys
 from pathlib import Path
 import gi
 gi.require_version("Gtk", "3.0")
@@ -17,6 +17,7 @@ from logica import PALETA, estado_visual, icono_accion
 ROOT = Path(__file__).resolve().parent.parent
 STATE, LOGS, SHOTS = ROOT / "state", ROOT / "logs", ROOT / "shots"
 PAUSED, DISABLED = STATE / "paused.flag", STATE / "disabled.flag"
+MODOS = STATE / "modos.json"
 TRUST, MANO_F, AUDIT = STATE / "trust.json", STATE / "mano.json", LOGS / "auditoria.jsonl"
 
 CSS = f"""
@@ -87,6 +88,21 @@ class Panel(Gtk.Window):
         self.registro = Gtk.Label(label="", xalign=0, yalign=0)
         self.registro.get_style_context().add_class("registro")
         scroll.add(self.registro); caja.pack_start(scroll, True, True, 0)
+        # 2.4: interruptores del dueno - control total y administrador (sudo).
+        # Activarlos llama a la CLI, que pide confirmacion expresa y, en
+        # administrador, el aviso de contrasena del sistema (pkexec/sudo).
+        # La contrasena la escribe el usuario en ese aviso, nunca en el panel.
+        modos = Gtk.Box(spacing=14)
+        self.chk_total = Gtk.CheckButton(label="🌐 Control total / Full control")
+        self.chk_admin = Gtk.CheckButton(label="🛡 Administrador / Administrator (sudo)")
+        self.chk_total.connect("toggled", self._total)
+        self.chk_admin.connect("toggled", self._admin)
+        self.lbl_modos = Gtk.Label(label="", xalign=0)
+        self.lbl_modos.get_style_context().add_class("lema")
+        modos.pack_start(self.chk_total, False, False, 0)
+        modos.pack_start(self.chk_admin, False, False, 0)
+        modos.pack_start(self.lbl_modos, True, True, 0)
+        caja.pack_start(modos, False, False, 0)
         botones = Gtk.Box(spacing=14)
         self.btn_pausa = self._boton("❚❚ Pausar / Pause", "ambar", self._pausa)
         for txt, clase, fn in (("⛔ PANICO / PANIC", "rojo", self._panico),
@@ -108,6 +124,15 @@ class Panel(Gtk.Window):
         d = Gtk.MessageDialog(parent=self, flags=0, type=Gtk.MessageType.WARNING,
                               buttons=Gtk.ButtonsType.YES_NO, text=texto)
         r = d.run(); d.destroy(); return r == Gtk.ResponseType.YES
+    def _cli(self, *args):
+        subprocess.run([sys.executable, str(Path(__file__).parent / "manosegura.py"), *args])
+        self.refrescar()
+    def _total(self, b):
+        if getattr(self, "_refrescando", False): return
+        self._cli("total", "on" if b.get_active() else "off")
+    def _admin(self, b):
+        if getattr(self, "_refrescando", False): return
+        self._cli("admin", "on" if b.get_active() else "off")
     def _pausa(self, _b):
         if PAUSED.exists(): PAUSED.unlink(missing_ok=True)
         else: STATE.mkdir(exist_ok=True); PAUSED.write_text("pausa")
@@ -115,7 +140,7 @@ class Panel(Gtk.Window):
     def _panico(self, _b):
         if self._confirmar("Desactivar ManoSegura al instante y cancelar todo?\n"
                            "Disable ManoSegura immediately and cancel everything?"):
-            STATE.mkdir(exist_ok=True); DISABLED.write_text("panico"); TRUST.unlink(missing_ok=True)
+            STATE.mkdir(exist_ok=True); DISABLED.write_text("panico"); TRUST.unlink(missing_ok=True); MODOS.unlink(missing_ok=True)
         self.refrescar()
     def _sesion(self, _b):
         if self._confirmar("Cerrar la sesion de confianza? La IA volvera a pedir permiso por accion.\n"
@@ -131,6 +156,16 @@ class Panel(Gtk.Window):
         for c in ("verde", "ambar", "rojo", "gris"): ctx.remove_class(c)
         ctx.add_class(ev["color"]); self.pastilla.set_text(f"{ev['icono']} {ev['texto']}")
         self.btn_pausa.set_label("▶ Reanudar / Resume" if PAUSED.exists() else "❚❚ Pausar / Pause")
+        import time as _time
+        m = leer_json(MODOS) or {}
+        total = (m.get("total_hasta") or 0) > _time.time()
+        admin = (m.get("admin_hasta") or 0) > _time.time()
+        self._refrescando = True
+        self.chk_total.set_active(total); self.chk_admin.set_active(admin)
+        self._refrescando = False
+        self.lbl_modos.set_text(
+            ("CONTROL TOTAL " if total else "") + ("ADMINISTRADOR" if admin else "")
+            or "Confinado a una ventana y un monitor")
         t = leer_json(TRUST); mo = leer_json(MANO_F)
         self.tarjetas["sesion"][0].set_text("Sesion de confianza" if t else "Sin sesion")
         self.tarjetas["sesion"][1].set_text(

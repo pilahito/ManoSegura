@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ManoSegura 2.2 para Linux (TitanOS/Hyprland Wayland y X11).
+"""ManoSegura 2.4 para Linux (TitanOS/Hyprland Wayland y X11).
 
 Mismo modelo que en Windows: una ventana, un monitor de trabajo, niveles
 ver/control/consola, consentimiento por accion, pausa, panico, auditoria,
@@ -15,13 +15,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import logica as L
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 CFG_DEF = {"TargetMonitor": "primary", "NivelMaximo": "consola", "SoloLectura": False,
            "SesionMinutos": 30, "RequerirToken": False, "ConfirmTimeoutSec": 20,
            "ConsolaPermitidos": [], "ConsolaCarpeta": "", "ConsolaTimeoutSec": 60,
            "CapturaAnchoEco": 960, "CapturaAnchoMini": 480, "CapturaSinCambios": True,
            "ManoGuante": True, "ManoTamano": 72, "ManoOpacidad": 0.92,
-           "RestaurarRaton": True, "OjosIA": True, "OcultarZonas": []}
+           "RestaurarRaton": True, "OjosIA": True, "OcultarZonas": [],
+           "TotalMinutos": 30, "AdminMinutos": 15, "ConsolaPermitidosAdmin": []}
 STATE = ROOT / "state"; LOGS = ROOT / "logs"; SHOTS = ROOT / "shots"
 for d in (STATE, LOGS, SHOTS): d.mkdir(exist_ok=True)
 DRY = "--dry-run" in sys.argv or os.environ.get("MANOSEGURA_DRYRUN") == "1"
@@ -58,10 +59,22 @@ def log(m):
         with open(LOGS / "manosegura.log", "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{os.getpid()}] {m}\n")
     except OSError: pass
+def get_modos():
+    if MODOS_F.exists():
+        try: return json.loads(MODOS_F.read_text(encoding="utf-8"))
+        except Exception: pass
+    return {}
+def total_activo(): return L.modo_activo(get_modos().get("total_hasta"), time.time())
+def admin_activo(): return L.modo_activo(get_modos().get("admin_hasta"), time.time())
+def guardar_modos(**kw):
+    m = get_modos(); m.update(kw)
+    MODOS_F.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
 def audit(nivel, accion, detalle, resultado):
     try:
         with open(LOGS / "auditoria.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps({"hora": time.strftime("%Y-%m-%d %H:%M:%S"), "nivel": nivel,
+                                "ambito": "total" if total_activo() else "ventana",
+                                "admin": admin_activo(),
                                 "accion": accion, "detalle": str(detalle)[:200],
                                 "resultado": resultado}, ensure_ascii=False) + "\n")
     except OSError: pass
@@ -98,6 +111,7 @@ DISABLED = STATE / "disabled.flag"; PAUSED = STATE / "paused.flag"
 TRUST = STATE / "trust.json"; TARGET = STATE / "target.json"
 MONITOR_F = STATE / "monitor.txt"; MANO_F = STATE / "mano.json"; MANO_OFF = STATE / "mano-off.flag"
 LAST_SHOT = STATE / "last-shot.json"; AHORRO = STATE / "ahorro.json"; TOKEN_F = STATE / "token.txt"
+MODOS_F = STATE / "modos.json"  # control total / administrador (solo los activa el dueno, con caducidad)
 
 def assert_enabled():
     if DISABLED.exists(): fail("ManoSegura esta DESACTIVADA (panico). El usuario debe reactivarla con: enable")
@@ -234,6 +248,8 @@ def objetivo():
         if v["id"] == t["id"]: return v
     fail("La ventana objetivo ya no existe.")
 def assert_en_monitor(v):
+    if total_activo():  # control total del dueno: cualquier ventana/monitor
+        return -1, {"nombre": "todo el equipo", "bounds": v["rect"]}
     i, mon, mons = monitor_trabajo()
     if not L.rect_en_monitor(v["rect"], mon["bounds"]):
         PAUSED.write_text(time.strftime("%Y-%m-%dT%H:%M:%S"))
@@ -385,11 +401,18 @@ def shot_eco(rect, modo, max_ancho):
 # ---------- consola ----------
 def do_console(comando):
     assert_enabled(); assert_token()
-    motivo = L.comando_consola(comando, CFG["ConsolaPermitidos"])
-    if motivo: fail(motivo)
-    if not BATCH_OK and not confirmar(f"Ejecutar en consola autorizada:\n{comando}", "consola"):
+    cl = L.clasificar_consola(comando, CFG["ConsolaPermitidos"], CFG["ConsolaPermitidosAdmin"],
+                               admin_activo(), total_activo())
+    if cl["clase"] == "bloqueado": fail(cl["motivo"])
+    if cl["clase"] == "confirmar":
+        # Destructivo: confirmacion expresa del dueno, accion a accion (sin sesion ni lote).
+        if not confirmar(f"COMANDO DESTRUCTIVO. Confirmas ejecutarlo?\n{comando}", "consola", sin_sesion=True):
+            cancelled(f"console {comando}")
+    elif not BATCH_OK and not confirmar(f"Ejecutar en consola autorizada:\n{comando}", "consola"):
         cancelled(f"console {comando}")
     assert_enabled()
+    if cl["sudo"]:
+        return do_console_sudo(cl["comando"])
     try:
         b = monitor_trabajo()[1]["bounds"]; set_mano("teclado", b["x"]+90, b["y"]+b["h"]-90)
     except Exception:
@@ -410,6 +433,54 @@ def do_console(comando):
 
 # ---------- acciones ----------
 BATCH_OK = False
+def do_console_sudo(comando):
+    """Comando con privilegio: pkexec (aviso grafico del sistema) o sudo -n tras
+    el sudo -v del dueno. La contrasena la escribe el usuario en el aviso del
+    sistema; ManoSegura nunca la ve, la guarda ni la pasa por argumentos."""
+    import shlex
+    argv = shlex.split(comando)
+    if not argv: fail("sudo sin comando")
+    if DRY: return f"[dry-run] ejecutaria con privilegio (pkexec/sudo, contrasena solo en el aviso del sistema): {comando}"
+    if shutil.which("pkexec"):
+        cmd = ["pkexec"] + argv
+    elif shutil.which("sudo"):
+        cmd = ["sudo", "-n"] + argv  # sin contrasena por aqui: vale la sesion sudo del dueno
+    else:
+        fail("Sin pkexec ni sudo. Instala tu: Arch/CachyOS: sudo pacman -S polkit | "
+             "Debian/Ubuntu: sudo apt install policykit-1. ManoSegura no instala nada solo.")
+    carpeta = os.path.expandvars(CFG["ConsolaCarpeta"]) if CFG["ConsolaCarpeta"] else str(ROOT)
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=int(CFG["ConsolaTimeoutSec"]), cwd=carpeta)
+    except subprocess.TimeoutExpired:
+        audit("consola", "console-sudo", comando, "timeout")
+        fail(f"Consola sudo: supero {CFG['ConsolaTimeoutSec']} s y fue detenido: {comando}")
+    audit("consola", "console-sudo", comando, f"exit {r.returncode}")
+    salida = (r.stdout or "")[:20000]
+    txt = f"OK consola sudo (exit {r.returncode}) en {carpeta}\n{salida}"
+    if r.stderr: txt += f"\n[stderr]\n{r.stderr[:4000]}"
+    return txt.rstrip()
+
+def do_open(app):
+    """Abrir una aplicacion: solo en modo control total activado por el dueno."""
+    assert_enabled(); assert_token()
+    motivo = L.ambito_permite("open", total_activo())
+    if motivo: fail(motivo)
+    if any(c in app for c in ";&|`$<>"):
+        fail("open: nombre de aplicacion sin metacaracteres de shell.")
+    if not BATCH_OK and not confirmar(f"Abrir aplicacion (control total):\n{app}", "control"):
+        cancelled(f"open {app}")
+    assert_enabled()
+    if DRY: return f"[dry-run] abriria la aplicacion: {app}"
+    import shlex
+    argv = shlex.split(app)
+    exe = shutil.which(argv[0]) if argv else None
+    if not exe: fail(f"No encuentro la aplicacion '{argv[0] if argv else app}' en el PATH.")
+    subprocess.Popen([exe] + argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    audit("control", "open", app, "hecho")
+    return f"OK abierta: {app}"
+
 def do_action(c, a):
     global BATCH_OK
     assert_nivel(c)
@@ -572,6 +643,7 @@ def do_action(c, a):
         conv = L.coordenada_imagen(int(a[0]), int(a[1]), float(meta["escala"]))
         return do_action("click" if c == "click-eco" else "move", [str(conv["x"]), str(conv["y"])])
     if c == "console": return do_console(" ".join(a))
+    if c == "open": return do_open(" ".join(a))
     if c == "wait":
         ms = min(int(a[0]) if a else 300, 10000)
         if not DRY: time.sleep(ms/1000)
@@ -625,6 +697,8 @@ def main():
                   f"Nivel maximo: {CFG['NivelMaximo']}  SoloLectura: {CFG['SoloLectura']}\n"
                   f"Sesion: {('nivel '+t['nivel']) if t else 'ninguna (permiso por accion)'}\n"
                   f"Monitor de trabajo: [{idx}] {mon['nombre']} {mon['bounds']} (los demas libres)\n"
+                  f"Control total: {total_activo()}  Administrador: {admin_activo()} "
+                  f"(solo los activa el dueno: total on / admin on)\n"
                   f"Mano guante con ojos: {mano_activa()}{mirando}")
         elif CMD == "panel":
             # Panel grafico GTK profesional (panel_gtk.py); sin PyGObject/GTK,
@@ -644,6 +718,7 @@ def main():
         elif CMD == "resume": PAUSED.unlink(missing_ok=True); print("ManoSegura reanudada.")
         elif CMD in ("panic", "disable"):
             DISABLED.write_text(time.strftime("%Y-%m-%dT%H:%M:%S")); TRUST.unlink(missing_ok=True)
+            MODOS_F.unlink(missing_ok=True)  # panico: fuera control total y administrador
             hide_mano(); audit("", "panico", CMD, "desactivada")
             print("ManoSegura DESACTIVADA (panico). Reactiva con: enable")
         elif CMD == "enable":
@@ -663,8 +738,9 @@ def main():
             lista = CFG["ConsolaPermitidos"] or L.CONSOLA_DEFECTO
             print("Comandos de consola permitidos (primer token):\n" + ", ".join(lista))
         elif CMD == "check-console":
-            motivo = L.comando_consola(" ".join(REST), CFG["ConsolaPermitidos"])
-            print(f"BLOQUEADO: {motivo}" if motivo else f"permitido: {' '.join(REST)}")
+            cl = L.clasificar_consola(" ".join(REST), CFG["ConsolaPermitidos"],
+                                       CFG["ConsolaPermitidosAdmin"], admin_activo(), total_activo())
+            print(f"{cl['clase'].upper()}: {' '.join(REST)}" + (f" - {cl['motivo']}" if cl["motivo"] else ""))
         elif CMD == "check-title":
             t = " ".join(REST); print(f"BLOQUEADA: {t}" if BLOQUEADAS.search(t) else f"permitida: {t}")
         elif CMD == "mano":
@@ -676,6 +752,61 @@ def main():
                       f"{'false' if que == 'ojos-off' else 'true'} en config.json (permanente).")
             else: print(f"Mano guante: activa={mano_activa()} ojos={CFG['OjosIA']} tamano={CFG['ManoTamano']} "
                         f"opacidad={CFG['ManoOpacidad']} (sigue desde arriba, sin tapar el punto)")
+        elif CMD == "total":
+            que = REST[0].lower() if REST else "status"
+            if que == "on":
+                minutos = int(REST[1]) if len(REST) > 1 and REST[1].isdigit() else int(CFG["TotalMinutos"])
+                aviso = ("ACTIVAR CONTROL TOTAL: la IA podra trabajar en cualquier ventana y monitor, "
+                         "abrir aplicaciones y usar consola amplia durante "
+                         f"{minutos} min. Siguen prohibidos: contrasenas, login y pagos; "
+                         "los destructivos pediran tu confirmacion expresa. Pausa y panico cortan igual.")
+                if DRY:
+                    print(f"[dry-run] pediria confirmacion del dueno: {aviso}")
+                    print("[dry-run] sin esa confirmacion NO hay control total.")
+                elif confirmar(aviso, "control", sin_sesion=True):
+                    guardar_modos(total_hasta=time.time() + minutos * 60)
+                    audit("control", "total-on", f"{minutos} min", "activado por el dueno")
+                    print(f"CONTROL TOTAL activo {minutos} min (apagar: total off; panico lo corta).")
+                else:
+                    audit("control", "total-on", "", "cancelado"); print("Control total NO activado.")
+            elif que == "off":
+                guardar_modos(total_hasta=0); audit("control", "total-off", "", "apagado")
+                print("Control total apagado: vuelta a una ventana en un monitor.")
+            else:
+                print(f"Control total: {total_activo()} (apagado por defecto; lo activa el dueno con: total on [minutos])")
+        elif CMD == "admin":
+            que = REST[0].lower() if REST else "status"
+            if que == "on":
+                minutos = int(REST[1]) if len(REST) > 1 and REST[1].isdigit() else int(CFG["AdminMinutos"])
+                if DRY:
+                    print("[dry-run] saldria el aviso del sistema (pkexec/polkit o sudo en terminal) "
+                          "para que TU escribas tu contrasena. ManoSegura nunca la ve ni la guarda.")
+                    print("[dry-run] sin ese aviso aceptado NO hay administrador.")
+                else:
+                    ok = False
+                    if shutil.which("pkexec"):
+                        # Aviso grafico de contrasena del sistema (polkit). Sin argumentos con contrasena.
+                        ok = subprocess.run(["pkexec", "/bin/true"]).returncode == 0
+                    elif shutil.which("sudo") and sys.stdin.isatty():
+                        print("Escribe tu contrasena en el aviso de sudo de esta terminal:")
+                        ok = subprocess.run(["sudo", "-v"]).returncode == 0
+                    else:
+                        fail("Sin pkexec ni sudo interactivo. En TitanOS/Hyprland instala tu un agente "
+                             "polkit y polkit: sudo pacman -S polkit (y tu agente, p. ej. hyprpolkitagent) | "
+                             "Debian/Ubuntu: sudo apt install policykit-1. ManoSegura no instala nada solo.")
+                    if ok:
+                        guardar_modos(admin_hasta=time.time() + minutos * 60)
+                        audit("consola", "admin-on", f"{minutos} min", "activado por el dueno")
+                        print(f"ADMINISTRADOR activo {minutos} min. Comandos con sudo solo en este modo; "
+                              "apagar: admin off; panico lo corta.")
+                    else:
+                        audit("consola", "admin-on", "", "rechazado en el aviso del sistema")
+                        print("Administrador NO activado (aviso rechazado o cancelado). Sigues en modo normal.")
+            elif que == "off":
+                guardar_modos(admin_hasta=0); audit("consola", "admin-off", "", "apagado")
+                print("Administrador apagado: vuelta a modo normal.")
+            else:
+                print(f"Administrador: {admin_activo()} (apagado por defecto; lo activa el dueno con: admin on [minutos])")
         elif CMD == "batch":
             if not REST: fail("Uso: batch <steps.json> [--compact]")
             steps = leer_pasos(" ".join(REST))
@@ -686,8 +817,11 @@ def main():
             for s in steps:
                 n = assert_nivel(s["cmd"])
                 if s["cmd"] == "console":
-                    motivo = L.comando_consola(" ".join(s["args"]), CFG["ConsolaPermitidos"])
-                    if motivo: fail(f"Paso de consola rechazado antes de pedir permiso: {motivo}")
+                    cl = L.clasificar_consola(" ".join(s["args"]), CFG["ConsolaPermitidos"],
+                                               CFG["ConsolaPermitidosAdmin"], admin_activo(), total_activo())
+                    if cl["clase"] != "permitido":
+                        fail(f"Paso de consola rechazado en lote ({cl['clase']}): {cl['motivo']} "
+                             "Los destructivos van de uno en uno con confirmacion expresa.")
                 if L.nivel_valor(n) > L.nivel_valor(nivel_batch): nivel_batch = n
             resumen = "\n".join(f"{i+1}. {s['cmd']} {' '.join(s['args'])[:120]}" for i, s in enumerate(steps))
             if not confirmar(f"Ejecutar {len(steps)} pasos (nivel maximo: {nivel_batch}):\n{resumen}", nivel_batch):
@@ -706,7 +840,7 @@ def main():
             print(__doc__)
             print("Comandos: panel status monitors monitor list-windows focus screenshot eco|mini|zoom|monitor "
                   "tree click move drag scroll type paste key console console-list check-console batch "
-                  "pause resume panic enable disable mano token-new session-end check-title version")
+                  "pause resume panic enable disable mano token-new session-end check-title version total admin open")
             print("Opciones: --dry-run --compact --token X")
     except ManoError as e:
         print(f"ERROR: {e}"); return e.code
