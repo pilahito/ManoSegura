@@ -1,0 +1,1 @@
+{"steps":[{"args":["Notepad"],"cmd":"focus"},{"args":[],"cmd":"tree"},{"args":["eco"],"cmd":"screenshot"},{"args":["100","60"],"cmd":"click-eco"},{"args":["Hola con pocos tokens"],"cmd":"paste"},{"args":["eco"],"cmd":"screenshot"}]}

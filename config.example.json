@@ -1,7 +1,1 @@
-{
-  "TargetMonitor": "primary",
-  "ShotsDir": "",
-  "ConfirmTimeoutSec": 20,
-  "TrustMaxMinutes": 60,
-  "ExtraBlockedTitles": []
-}
+{"CapturaAnchoEco": 960, "CapturaAnchoMini": 480, "CapturaCalidadJpeg": 65, "CapturaSinCambios": true, "ConfirmTimeoutSec": 20, "ConsolaCarpeta": "", "ConsolaPermitidos": [], "ConsolaTimeoutSec": 60, "ExtraBlockedTitles": [], "IndicadorVisible": true, "ManoGuante": true, "ManoOpacidad": 0.92, "ManoTamano": 72, "NivelMaximo": "consola", "OcultarZonas": [], "OjosIA": true, "RequerirToken": false, "RestaurarRaton": true, "SesionMinutos": 30, "ShotsDir": "", "SoloLectura": false, "TargetMonitor": "primary", "TrustMaxMinutes": 60}

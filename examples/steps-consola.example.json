@@ -1,0 +1,1 @@
+{"steps":[{"args":["git status"],"cmd":"console"},{"args":["dotnet --version"],"cmd":"console"},{"args":[],"cmd":"screenshot"}]}

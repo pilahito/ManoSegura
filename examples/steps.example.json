@@ -1,9 +1,1 @@
-{
-  "steps": [
-    { "cmd": "focus",      "args": ["Notepad"] },
-    { "cmd": "key",        "args": ["ctrl+a"] },
-    { "cmd": "paste",      "args": ["Hola desde ManoSegura / Hello from ManoSegura"] },
-    { "cmd": "wait",       "args": ["200"] },
-    { "cmd": "screenshot", "args": [] }
-  ]
-}
+{"steps":[{"args":["Notepad"],"cmd":"focus"},{"args":["ctrl+a"],"cmd":"key"},{"args":["Hola desde ManoSegura 2.0 / Hello from ManoSegura 2.0"],"cmd":"paste"},{"args":["200","140"],"cmd":"move"},{"args":["200"],"cmd":"wait"},{"args":[],"cmd":"screenshot"}]}
