@@ -251,9 +251,31 @@ fn correr_cmd(
 }
 
 /// Ejecuta `argv` (sin shell) y devuelve su salida aunque falle.
+/// Socket del daemon ydotoold. Si `YDOTOOL_SOCKET` ya está puesto se
+/// respeta; si no, se usa `$XDG_RUNTIME_DIR/.ydotool_socket` cuando existe
+/// (es donde lo crea el servicio de usuario `ydotool.service`). Sin esto,
+/// el cliente puede buscar otro socket y no llegar al daemon.
+fn socket_ydotool() -> Option<String> {
+    if std::env::var_os("YDOTOOL_SOCKET").is_some() {
+        return None;
+    }
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let ruta = std::path::Path::new(&dir).join(".ydotool_socket");
+    if ruta.exists() {
+        Some(ruta.to_string_lossy().into_owned())
+    } else {
+        None
+    }
+}
+
 fn correr(argv: &[&str], timeout_s: u64) -> Result<Salida, String> {
     let mut cmd = Command::new(argv[0]);
     cmd.args(&argv[1..]);
+    if argv[0] == "ydotool" {
+        if let Some(socket) = socket_ydotool() {
+            cmd.env("YDOTOOL_SOCKET", socket);
+        }
+    }
     correr_cmd(cmd, Duration::from_secs(timeout_s.max(1)), None, false)
 }
 
@@ -693,7 +715,10 @@ pub fn overlay_mano(_gesto: Gesto, x: i32, y: i32, visible: bool) {
 
 fn pista_ydotool() -> &'static str {
     " Revisa que el daemon ydotoold esté activo (systemctl --user enable --now ydotool) \
-     y que tu usuario pueda usar /dev/uinput (regla udev de ejemplo incluida)."
+     y que tu usuario pueda usar /dev/uinput (regla udev de ejemplo incluida). \
+     Si los clics caen al doble de distancia, quita la aceleración al ratón \
+     virtual de ydotool (en Hyprland: accel_profile flat para \
+     ydotoold-virtual-device)."
 }
 
 /// Ejecuta ydotool con error honesto si el daemon/uinput falla.
@@ -894,7 +919,10 @@ pub fn rueda(x: i32, y: i32, pasos: i32) -> Result<(), String> {
         mover_cursor_sistema(x, y)?;
         match entorno() {
             Entorno::Hyprland | Entorno::Wayland => ydotool(
-                &["mousemove", "--wheel", "-y", &pasos.to_string()],
+                // ydotool: hay que dar -x y -y; -y negativo baja la lista
+                // (comprobado en Hyprland), así que se invierte el signo
+                // para mantener «pasos > 0 = abajo».
+                &["mousemove", "--wheel", "-x", "0", "-y", &(-pasos).to_string()],
                 "usar la rueda en Wayland",
             ),
             Entorno::X11 => {

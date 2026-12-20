@@ -165,17 +165,21 @@ fn registrar(dir: &Path, estado: &mut Estado, comando: &str, nivel: Nivel, x: i3
 
 /// Zona autorizada actual: ventana enfocada o monitor de trabajo; en
 /// control total, el monitor indicado o el primario.
-fn zona_autorizada(estado: &Estado) -> Result<(Rect, String), Fallo> {
+fn zona_autorizada(config: &Config, estado: &Estado) -> Result<(Rect, String), Fallo> {
     let monitores = plataforma::monitores().map_err(rechazado)?;
+    // Monitor de trabajo: el elegido con `monitor <n>`; si no hay, el de
+    // `TargetMonitor` en config.json ("primary", un número o un nombre como
+    // "HDMI-A-1"); si nada encaja, el primero.
+    let por_defecto = logica::resolver_monitor(&config.target_monitor, &monitores).unwrap_or(0);
     if estado.total_activo(ahora_unix()) {
-        let idx = estado.monitor.unwrap_or(0).min(monitores.len().saturating_sub(1));
+        let idx = estado.monitor.unwrap_or(por_defecto).min(monitores.len().saturating_sub(1));
         let m = monitores.get(idx).ok_or_else(|| rechazado("Sin monitores detectados (Sin lectura)."))?;
         return Ok((m.bounds, format!("monitor {} (control total)", m.nombre)));
     }
     if let Some(r) = estado.ventana_rect {
         return Ok((r, format!("ventana «{}»", estado.ventana_titulo)));
     }
-    let idx = estado.monitor.unwrap_or(0).min(monitores.len().saturating_sub(1));
+    let idx = estado.monitor.unwrap_or(por_defecto).min(monitores.len().saturating_sub(1));
     let m = monitores.get(idx).ok_or_else(|| rechazado("Sin monitores detectados (Sin lectura)."))?;
     Ok((m.bounds, format!("monitor {}", m.nombre)))
 }
@@ -383,7 +387,7 @@ fn ejecutar(comando: &str, args: &[String], op: &Opciones) -> Result<String, Fal
 fn captura(dir: &Path, config: &Config, estado: &mut Estado, op: &Opciones, args: &[String]) -> Result<String, Fallo> {
     let modo = args.first().map(|s| s.as_str()).unwrap_or("eco");
     let nivel = exigir_permiso(dir, config, estado, op, "screenshot", "capturar la zona autorizada")?;
-    let (zona, descripcion) = zona_autorizada(estado)?;
+    let (zona, descripcion) = zona_autorizada(config, estado)?;
     let rect = if modo == "zoom" {
         let n: Vec<i32> = args.iter().skip(1).take(4).map(|s| s.parse().unwrap_or(0)).collect();
         if n.len() < 4 || !logica::region_valida(n[0], n[1], n[2], n[3], zona.w, zona.h) {
@@ -465,7 +469,7 @@ fn entero(args: &[String], i: usize) -> Result<i32, Fallo> {
 
 fn raton(dir: &Path, config: &Config, estado: &mut Estado, op: &Opciones, comando: &str, args: &[String]) -> Result<String, Fallo> {
     let nivel = exigir_permiso(dir, config, estado, op, comando, &format!("usar el ratón de la IA ({comando})"))?;
-    let (zona, _) = zona_autorizada(estado)?;
+    let (zona, _) = zona_autorizada(config, estado)?;
     let a_pantalla = |x: i32, y: i32, eco: bool| -> (i32, i32) {
         if eco {
             let escala = logica::escala_captura(zona.w as u32, config.captura_ancho_eco);
