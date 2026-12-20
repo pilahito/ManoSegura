@@ -604,12 +604,24 @@ pub fn enfocar(ventana: &VentanaInfo) -> Result<(), String> {
                 ));
             }
             let destino = format!("address:{direccion}");
-            correr_ok(
+            // Hyprland con configuración clásica acepta `dispatch focuswindow`;
+            // con configuración Lua (0.5x) `hyprctl dispatch` interpreta Lua
+            // y hay que usar `hl.dsp.focus({ window = ... })`. Se prueba la
+            // clásica y, si falla, la Lua (la dirección ya está validada como
+            // hexadecimal, así que no puede inyectar código).
+            match correr_ok(
                 &["hyprctl", "dispatch", "focuswindow", &destino],
                 10,
                 "Enfocar la ventana",
-            )?;
-            Ok(())
+            ) {
+                Ok(_) => Ok(()),
+                Err(clasica) => {
+                    let lua = format!("hl.dsp.focus({{ window = \"{destino}\" }})");
+                    correr_ok(&["hyprctl", "dispatch", &lua], 10, "Enfocar la ventana (Lua)")
+                        .map(|_| ())
+                        .map_err(|e| format!("{clasica} / {e}"))
+                }
+            }
         }
         Entorno::X11 => {
             exigir("xdotool", "enfocar una ventana en X11")?;
