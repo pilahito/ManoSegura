@@ -775,22 +775,42 @@ fn abrir_panel() {
 struct AppOverlay {
     estado: Estado,
     pos: eframe::egui::Pos2,
+    /// Esquina del monitor de trabajo en el escritorio: la mano se dibuja en
+    /// coordenadas locales de la ventana, que cubre solo ese monitor.
+    origen: (i32, i32),
     inicio: std::time::Instant,
 }
 
 impl eframe::App for AppOverlay {
+    fn clear_color(&self, _visuals: &eframe::egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
         // Recarga el estado: la mano sigue el punto de acción que escriben
         // los comandos, viajando por la pantalla desde arriba.
         self.estado = Estado::cargar(&dir_estado());
-        let objetivo = eframe::egui::pos2(self.estado.mano_x as f32, (self.estado.mano_y - 110) as f32);
+        let punto = eframe::egui::pos2(
+            (self.estado.mano_x - self.origen.0) as f32,
+            (self.estado.mano_y - self.origen.1) as f32,
+        );
+        let objetivo = punto - eframe::egui::vec2(0.0, 110.0);
+        let antes = self.pos;
         self.pos += (objetivo - self.pos) * 0.18;
         let gesto = Gesto::desde(&self.estado.gesto).unwrap_or(Gesto::Abierta);
+        // Los ojos miran a donde va a actuar la IA: mientras viaja, en la
+        // dirección del movimiento; quieta, al punto de acción (debajo).
+        let movimiento = self.pos - antes;
+        let mirada = if movimiento.length() > 1.5 {
+            movimiento.normalized()
+        } else {
+            let hacia = punto - self.pos;
+            if hacia.length() > 0.5 { hacia.normalized() } else { eframe::egui::vec2(0.0, 1.0) }
+        };
         eframe::egui::CentralPanel::default()
             .frame(eframe::egui::Frame::none())
             .show(ctx, |ui| {
                 if self.estado.mano_activa && !self.estado.desactivada {
-                    let mirada = eframe::egui::vec2(0.0, 1.0);
                     mano::dibujar_mano(
                         ui.painter(),
                         self.pos,
@@ -802,31 +822,47 @@ impl eframe::App for AppOverlay {
                     );
                 }
             });
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
 }
 
 fn abrir_overlay() {
     // Ventana transparente, siempre encima y que deja pasar los clics:
-    // la mano es el ratón de la IA y nunca interfiere con el tuyo.
-    let idioma = Config::cargar(dir_estado().join("config.json")).idioma();
+    // la mano es el ratón de la IA y nunca interfiere con el tuyo. Cubre el
+    // monitor de trabajo (el elegido con `monitor <n>` o `TargetMonitor`).
+    let config = Config::cargar(dir_estado().join("config.json"));
+    let estado = Estado::cargar(&dir_estado());
+    let idioma = config.idioma();
+    let (origen, tamano) = match plataforma::monitores() {
+        Ok(m) if !m.is_empty() => {
+            let por_defecto = logica::resolver_monitor(&config.target_monitor, &m).unwrap_or(0);
+            let i = estado.monitor.unwrap_or(por_defecto).min(m.len() - 1);
+            let b = m[i].bounds;
+            ((b.x, b.y), (b.w.max(1) as f32, b.h.max(1) as f32))
+        }
+        _ => ((0, 0), (1920.0, 1080.0)),
+    };
     let opciones = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(idiomas::texto(idioma, "titulo_overlay"))
+            // En Hyprland, clase fija para reglas: float, pin, sin foco.
+            .with_app_id("manosegura-mano")
             .with_transparent(true)
             .with_decorations(false)
             .with_always_on_top()
             .with_mouse_passthrough(true)
-            .with_inner_size([1920.0, 1080.0]),
+            .with_position([origen.0 as f32, origen.1 as f32])
+            .with_inner_size([tamano.0, tamano.1]),
         ..Default::default()
     };
     let _ = eframe::run_native(
         "ManoSegura overlay",
         opciones,
-        Box::new(|_cc| {
+        Box::new(move |_cc| {
             Ok(Box::new(AppOverlay {
-                estado: Estado::cargar(&dir_estado()),
-                pos: eframe::egui::pos2(240.0, 180.0),
+                estado,
+                pos: eframe::egui::pos2(tamano.0 / 2.0, tamano.1 / 3.0),
+                origen,
                 inicio: std::time::Instant::now(),
             }))
         }),

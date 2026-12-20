@@ -713,13 +713,42 @@ pub fn mover_mano(x: i32, y: i32) -> Result<(), String> {
     Ok(())
 }
 
-/// No-op visual documentado en Linux: no se lanza un overlay propio (sin
-/// depender de GTK/layer-shell desde Rust); el panel egui dibuja la mano
-/// guante con ojos y el estado guarda gesto y posición. Aquí solo se anota
-/// la posición lógica pedida.
+/// Anota la posición lógica pedida y, si la mano es visible, se asegura de
+/// que la ventana `manosegura overlay` (egui transparente, sin clics) esté
+/// abierta: ella lee el estado y dibuja la mano guante con ojos.
 pub fn overlay_mano(_gesto: Gesto, x: i32, y: i32, visible: bool) {
     if let Ok(mut mano) = MANO.lock() {
         *mano = (x, y, visible);
+    }
+    if visible {
+        asegurar_overlay();
+    }
+}
+
+/// Arranca `manosegura overlay` (la mano guante con ojos que sigue a la IA)
+/// si aún no está abierto, para que cada acción de ratón se vea en pantalla.
+/// Se comprueba con `pgrep`; si no hay `pgrep` o falla, no se arranca nada.
+fn asegurar_overlay() {
+    if entorno() == Entorno::SinEscritorio || which("pgrep").is_none() {
+        return;
+    }
+    let ya = Command::new("pgrep")
+        .args(["-f", "manosegura overlay"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(true);
+    if ya {
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe)
+            .arg("overlay")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
     }
 }
 
